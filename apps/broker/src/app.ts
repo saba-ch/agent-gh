@@ -3,7 +3,7 @@ import { type BrokerDeps, ConfigError } from "./config.ts";
 import { deviceCodeHandler, deviceTokenHandler } from "./device/routes.ts";
 import { logoutHandler, tokenHandler } from "./token/routes.ts";
 import { registerApprovalRoutes } from "./web/approval.ts";
-import { handleGitHubWebhook } from "./webhooks/route.ts";
+import { webhookHandler } from "./webhooks/route.ts";
 
 export type AppEnv = { Bindings: Env };
 
@@ -26,7 +26,7 @@ export function createApp(deps: BrokerDeps = {}) {
 		}
 	});
 
-	app.post("/webhooks/github", handleGitHubWebhook);
+	app.post("/webhooks/github", webhookHandler(deps));
 
 	app.post("/device/code", deviceCodeHandler(deps));
 	app.post("/device/token", deviceTokenHandler(deps));

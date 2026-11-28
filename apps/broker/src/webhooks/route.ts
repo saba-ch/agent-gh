@@ -1,5 +1,6 @@
 import type { Context } from "hono";
 import type { AppEnv } from "../app.ts";
+import { type BrokerDeps, clockFrom } from "../config.ts";
 import { planWebhook } from "./events.ts";
 import { verifyWebhookSignature } from "./signature.ts";
 
@@ -20,7 +21,13 @@ const EVENT_NAME = /^[a-z_]{1,64}$/;
 // GitHub caps webhook payloads at 25 MB.
 const MAX_BODY_BYTES = 25 * 1024 * 1024;
 
-export async function handleGitHubWebhook(c: Context<AppEnv>): Promise<Response> {
+/** The handler, on `deps`'s clock so tests and the other routes agree on "now". */
+export function webhookHandler(deps: BrokerDeps = {}) {
+	const clock = clockFrom(deps);
+	return (c: Context<AppEnv>) => handleGitHubWebhook(c, clock.s());
+}
+
+async function handleGitHubWebhook(c: Context<AppEnv>, now: number): Promise<Response> {
 	const secret = c.env.GH_WEBHOOK_SECRET;
 	if (!secret) {
 		// Fail closed: without a secret no delivery can be trusted.
@@ -50,7 +57,6 @@ export async function handleGitHubWebhook(c: Context<AppEnv>): Promise<Response>
 	}
 
 	const db = c.env.DB;
-	const now = Math.floor(Date.now() / 1000);
 	const plan = planWebhook(event, payload, { db, deliveryId, now });
 	if (plan.kind === "ignore") return c.body(null, 204);
 	if (plan.kind === "invalid") {

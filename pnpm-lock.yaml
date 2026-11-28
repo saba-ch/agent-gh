@@ -42,6 +42,9 @@ importers:
 
   packages/cli:
     devDependencies:
+      '@agent-gh/shared':
+        specifier: workspace:*
+        version: link:../shared
       '@types/node':
         specifier: 22.20.7
         version: 22.20.7

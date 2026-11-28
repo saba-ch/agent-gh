@@ -6,9 +6,11 @@
 		"dev": "wrangler dev",
 		"types": "wrangler types",
 		"typecheck": "wrangler types --check && tsc --noEmit && tsc --noEmit -p test",
-		"test": "vitest run"
+		"test": "vitest run",
+		"db:migrate:local": "wrangler d1 migrations apply agent-gh --local"
 	},
 	"dependencies": {
+		"@agent-gh/shared": "workspace:*",
 		"hono": "4.13.23"
 	},
 	"devDependencies": {

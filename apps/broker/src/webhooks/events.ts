@@ -1,3 +1,4 @@
+import { isRepoFullName } from "../github/client.ts";
 import {
 	type AccountType,
 	type InstallationInfo,
@@ -182,9 +183,8 @@ function senderLogin(payload: Record<string, unknown>): string {
 	return "github";
 }
 
-// GitHub logins and repo names. Bots have a [bot] suffix.
+// GitHub logins. Bots have a [bot] suffix.
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})(?:\[bot\])?$/;
-const FULL_NAME = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 const MAX_REPOS = 10_000;
 
 /**
@@ -216,7 +216,7 @@ function parseRepos(value: unknown, field: string): RepoInfo[] | string {
 	for (const repo of value) {
 		if (!isObject(repo) || !isGitHubId(repo.id)) return `${field} has a repo without a valid id`;
 		const fullName = repo.full_name;
-		if (typeof fullName !== "string" || !FULL_NAME.test(fullName) || /\/\.\.?$/.test(fullName)) {
+		if (typeof fullName !== "string" || !isRepoFullName(fullName)) {
 			return `${field} has a repo without a valid full_name`;
 		}
 		repos.push({ id: repo.id, fullName });

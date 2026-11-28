@@ -46,6 +46,23 @@ export interface InstallationToken {
 	repositoryId: number;
 }
 
+export interface RepoInstallation {
+	id: number;
+	accountLogin: string;
+	/** "User" or "Organization" on github.com; passed through as GitHub sent it. */
+	accountType: string;
+	suspended: boolean;
+}
+
+export interface InstalledRepo {
+	id: number;
+	/** owner/name as GitHub reports it now. */
+	fullName: string;
+}
+
+/** The least a token can hold; enough to learn a repo's id. */
+const LOOKUP_PERMISSIONS: Permissions = { metadata: "read" };
+
 export class GitHubClient {
 	readonly #app: GitHubAppCredentials;
 	readonly #fetch: typeof fetch;
@@ -85,7 +102,7 @@ export class GitHubClient {
 		const res = await this.#request(
 			"POST",
 			`/app/installations/${installationId}/access_tokens`,
-			{ repository_ids: [repoId], permissions },
+			{ body: { repository_ids: [repoId], permissions } },
 			action,
 		);
 		if (res.status !== 201) throw await errorFromResponse(res, action);
@@ -124,25 +141,137 @@ export class GitHubClient {
 		};
 	}
 
-	async #request(method: string, path: string, body: unknown, action: string): Promise<Response> {
-		const jwt = await signAppJwt({
-			key: this.#app.key,
-			clientId: this.#app.clientId,
-			now: this.#now(),
-		});
+	/**
+	 * Finds the App's installation that covers a repo, with
+	 * `GET /repos/{owner}/{repo}/installation`. GitHub answers 404 (a
+	 * GitHubNotFoundError) when the App isn't installed there. This is the live
+	 * fallback for a repo the registry has no row for, so a missed webhook
+	 * never blocks a login.
+	 */
+	async getRepoInstallation(fullName: string): Promise<RepoInstallation> {
+		const [owner, name] = splitFullName(fullName, "getRepoInstallation");
+		const action = `find the installation for ${owner}/${name}`;
+		const res = await this.#request(
+			"GET",
+			`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/installation`,
+			{},
+			action,
+		);
+		if (res.status !== 200) throw await errorFromResponse(res, action);
+		const body = await readJson(res, action);
+		const fail = (what: string) =>
+			new GitHubApiError(`GitHub's installation response ${what} while trying to ${action}`, {
+				status: res.status,
+				requestId: requestIdOf(res),
+			});
+		if (!body || typeof body !== "object") throw fail("isn't an object");
+		const b = body as { id?: unknown; account?: unknown; suspended_at?: unknown };
+		if (typeof b.id !== "number" || !Number.isSafeInteger(b.id) || b.id <= 0) {
+			throw fail("has no valid id");
+		}
+		const account = (b.account ?? {}) as { login?: unknown; type?: unknown };
+		if (typeof account.login !== "string" || account.login.length === 0) {
+			throw fail("has no account login");
+		}
+		return {
+			id: b.id,
+			accountLogin: account.login,
+			accountType: typeof account.type === "string" ? account.type : "",
+			suspended: !!b.suspended_at,
+		};
+	}
+
+	/**
+	 * Learns a repo's id from GitHub and confirms the installation can reach it,
+	 * by minting a token for that one repo by name with only `metadata: read`.
+	 * The token is revoked straight away (best effort; it dies within the hour
+	 * anyway) and never leaves this method. A repo outside the installation is
+	 * a 422 (GitHubValidationError).
+	 */
+	async lookupInstalledRepo(installationId: number, fullName: string): Promise<InstalledRepo> {
+		assertGitHubId(installationId, "installationId", "lookupInstalledRepo");
+		const [owner, name] = splitFullName(fullName, "lookupInstalledRepo");
+		const action = `look up ${owner}/${name} on installation ${installationId}`;
+		const res = await this.#request(
+			"POST",
+			`/app/installations/${installationId}/access_tokens`,
+			{ body: { repositories: [name], permissions: LOOKUP_PERMISSIONS } },
+			action,
+		);
+		if (res.status !== 201) throw await errorFromResponse(res, action);
+		const minted = parseMintResponse(await readJson(res, action), res, action);
+
+		try {
+			const details = { status: res.status, requestId: requestIdOf(res) };
+			if (
+				minted.repositorySelection !== "selected" ||
+				minted.repositoryIds.length !== 1 ||
+				!permissionsCover(LOOKUP_PERMISSIONS, minted.permissions)
+			) {
+				throw new GitHubScopeError(
+					`GitHub minted a wider token than asked for while trying to ${action}`,
+					details,
+				);
+			}
+			const repoFullName = minted.repositoryFullNames[0];
+			if (!repoFullName || repoFullName.toLowerCase() !== `${owner}/${name}`.toLowerCase()) {
+				throw new GitHubApiError(
+					`GitHub's token covers another repo than ${owner}/${name} while trying to ${action}`,
+					details,
+				);
+			}
+			return { id: minted.repositoryIds[0] as number, fullName: repoFullName };
+		} finally {
+			await this.#revokeToken(minted.token);
+		}
+	}
+
+	/** Revokes an installation token. Never throws: the token expires anyway. */
+	async #revokeToken(token: string): Promise<void> {
+		try {
+			const res = await this.#request(
+				"DELETE",
+				"/installation/token",
+				{ token },
+				"revoke a lookup token",
+			);
+			if (res.status !== 204) console.warn(`GitHub answered ${res.status} to a token revoke`);
+		} catch (err) {
+			console.warn("Couldn't revoke a lookup token", err instanceof Error ? err.message : err);
+		}
+	}
+
+	/**
+	 * Calls GitHub as the App (a fresh App JWT) or with an installation token.
+	 * The JSON body is sent only when given.
+	 */
+	async #request(
+		method: string,
+		path: string,
+		opts: { body?: unknown; token?: string },
+		action: string,
+	): Promise<Response> {
+		const bearer =
+			opts.token ??
+			(await signAppJwt({
+				key: this.#app.key,
+				clientId: this.#app.clientId,
+				now: this.#now(),
+			}));
+		const headers: Record<string, string> = {
+			Accept: "application/vnd.github+json",
+			Authorization: `Bearer ${bearer}`,
+			"User-Agent": USER_AGENT,
+			"X-GitHub-Api-Version": GITHUB_API_VERSION,
+		};
+		if (opts.body !== undefined) headers["Content-Type"] = "application/json";
 		let res: Response;
 		try {
 			res = await this.#fetch(`${this.#apiUrl}${path}`, {
 				method,
-				headers: {
-					Accept: "application/vnd.github+json",
-					Authorization: `Bearer ${jwt}`,
-					"Content-Type": "application/json",
-					"User-Agent": USER_AGENT,
-					"X-GitHub-Api-Version": GITHUB_API_VERSION,
-				},
-				body: JSON.stringify(body),
-				// Don't follow redirects with the App JWT attached.
+				headers,
+				...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
+				// Don't follow redirects with a credential attached.
 				redirect: "manual",
 				signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 			});
@@ -153,10 +282,33 @@ export class GitHubClient {
 	}
 }
 
-function assertGitHubId(value: number, name: string): void {
+function assertGitHubId(value: number, name: string, method = "mintInstallationToken"): void {
 	if (!Number.isSafeInteger(value) || value <= 0) {
-		throw new TypeError(`mintInstallationToken: ${name} must be a positive integer`);
+		throw new TypeError(`${method}: ${name} must be a positive integer`);
 	}
+}
+
+const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
+
+/** True for a plausible GitHub owner/name pair; rules out path tricks like "..". */
+export function isRepoFullName(fullName: string): boolean {
+	const parts = fullName.split("/");
+	if (parts.length !== 2) return false;
+	const [owner = "", name = ""] = parts;
+	return OWNER.test(owner) && REPO_NAME.test(name) && name !== "." && name !== "..";
+}
+
+function splitFullName(fullName: string, method: string): [string, string] {
+	if (!isRepoFullName(fullName)) {
+		throw new TypeError(`${method}: ${JSON.stringify(fullName)} is not an owner/name repo`);
+	}
+	const [owner = "", name = ""] = fullName.split("/");
+	return [owner, name];
+}
+
+function requestIdOf(res: Response): string | undefined {
+	return res.headers.get("x-github-request-id") ?? undefined;
 }
 
 async function readJson(res: Response, action: string): Promise<unknown> {
@@ -177,6 +329,8 @@ interface MintResponse {
 	permissions: Permissions;
 	repositorySelection: string;
 	repositoryIds: number[];
+	/** full_name of each repo, where GitHub sent one. */
+	repositoryFullNames: (string | undefined)[];
 }
 
 function parseMintResponse(body: unknown, res: Response, action: string): MintResponse {
@@ -198,10 +352,13 @@ function parseMintResponse(body: unknown, res: Response, action: string): MintRe
 	if (!Array.isArray(b.repositories)) throw fail("has no repositories");
 
 	const repositoryIds: number[] = [];
+	const repositoryFullNames: (string | undefined)[] = [];
 	for (const repo of b.repositories) {
-		const id = repo && typeof repo === "object" ? (repo as { id?: unknown }).id : undefined;
-		if (typeof id !== "number") throw fail("has a repository without an id");
-		repositoryIds.push(id);
+		const r =
+			repo && typeof repo === "object" ? (repo as { id?: unknown; full_name?: unknown }) : {};
+		if (typeof r.id !== "number") throw fail("has a repository without an id");
+		repositoryIds.push(r.id);
+		repositoryFullNames.push(typeof r.full_name === "string" ? r.full_name : undefined);
 	}
 
 	return {
@@ -210,6 +367,7 @@ function parseMintResponse(body: unknown, res: Response, action: string): MintRe
 		permissions: b.permissions as Permissions,
 		repositorySelection: b.repository_selection,
 		repositoryIds,
+		repositoryFullNames,
 	};
 }
 

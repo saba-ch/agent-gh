@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { run } from "../src/cli.ts";
-import { readState } from "../src/state.ts";
+import { readState, updateState } from "../src/state.ts";
 import { FakeBroker } from "./fake-broker.ts";
 import { json, tempHome, testContext } from "./helpers.ts";
 
@@ -140,6 +140,26 @@ describe("tokens", () => {
 		const out = await s.token();
 		expect(out.code).toBe(1);
 		expect(out.stderr).toContain("doesn't understand");
+	});
+
+	it("takes back a token minted while a logout ran, instead of handing it out", async () => {
+		const s = await loggedIn();
+		const base = s.broker.fetch;
+		s.ctx.fetch = async (input, init) => {
+			const req = new Request(input, init);
+			const reply = await base(req);
+			if (req.method === "POST" && req.url.endsWith("/token")) {
+				updateState(s.stateFile, (state) => {
+					delete state.sessions["acme/docs"];
+				});
+			}
+			return reply;
+		};
+		const out = await s.token();
+		expect(out.code).toBe(1);
+		expect(out.stdout).toBe("");
+		expect(out.stderr).toContain("ended");
+		expect(s.broker.liveTokens.size).toBe(0);
 	});
 
 	it("doesn't call the broker once the session has run out", async () => {

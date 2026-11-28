@@ -58,8 +58,15 @@ describe("the gh shim", () => {
 		writeFileSync(join(copyDir, "gh"), readFileSync(s.shim), { mode: 0o755 });
 		expect(findRealGh(`${linkDir}:${copyDir}:${s.binDir}:${s.realDir}`, s.shim)).toBe(s.realGh);
 		expect(() => findRealGh(`${s.binDir}`, s.shim)).toThrow(/gh isn't installed/);
-		// Never a gh in the current directory (an empty PATH entry).
-		expect(() => findRealGh(`:.:${s.binDir}`, s.shim)).toThrow(/gh isn't installed/);
+		// Never a gh in the current directory (an empty PATH entry, or ".").
+		const cwd = process.cwd();
+		process.chdir(s.realDir);
+		try {
+			expect(() => findRealGh(`:${s.binDir}`, s.shim)).toThrow(/gh isn't installed/);
+			expect(() => findRealGh(`.:${s.binDir}`, s.shim)).toThrow(/gh isn't installed/);
+		} finally {
+			process.chdir(cwd);
+		}
 	});
 
 	it("knows whether it comes first on PATH", () => {

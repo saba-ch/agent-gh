@@ -121,17 +121,24 @@ Keys are generated per test run; none are committed.
 ### Smoke test with a real App
 
 `pnpm --filter broker smoke:mint` mints, uses and revokes a token per role
-against a real App installed on a scratch repo. It prints permissions and
-expiry, never the token.
+against a real App installed on a scratch repo. It looks up the installation
+and repo id with the App's own credentials, checks each token covers only that
+repo with exactly the role's permissions, and prints permissions and expiry,
+never the token.
 
 ```sh
 cd apps/broker
 AGENT_GH_SMOKE_KEY_FILE=./app.private-key.pem \
 AGENT_GH_SMOKE_CLIENT_ID=Iv23li... \
-AGENT_GH_SMOKE_INSTALLATION_ID=12345678 \
-AGENT_GH_SMOKE_REPO_ID=$(gh api repos/OWNER/REPO --jq .id) \
+AGENT_GH_SMOKE_REPO=OWNER/REPO \
 pnpm smoke:mint
 ```
+
+The same test runs on GitHub Actions with the manual-only
+`.github/workflows/smoke-mint.yml`, so the key never leaves GitHub. It reads
+the secret `AGH_PRIVATE_KEY` and the variables `AGH_CLIENT_ID` and
+`AGH_TEST_REPO`. The App must have every permission the maintainer role mints
+with (see `packages/shared/src/roles.ts`), or GitHub refuses each mint with 422.
 
 Keep the key file outside the repo; `*.pem` is gitignored as a backstop.
 

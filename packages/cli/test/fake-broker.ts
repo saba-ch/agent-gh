@@ -81,7 +81,9 @@ export class FakeBroker {
 				role: this.role,
 				permissions: { contents: "write" },
 				session_id: "sess-1",
-				session_expires_at: "2026-11-29T00:00:00Z",
+				session_expires_at: new Date(this.now() + 8 * 3600 * 1000)
+					.toISOString()
+					.replace(/\.\d{3}Z$/, "Z"),
 			});
 		}
 		if (req.method === "DELETE" && path === "/session") {

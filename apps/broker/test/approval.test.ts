@@ -485,3 +485,47 @@ describe("approval page safeguards", () => {
 		]);
 	});
 });
+
+describe("code entry limit: 10 per 60 s per approver", () => {
+	it("answers the 11th code with 429, whatever the code", async () => {
+		const code = await startLogin(h);
+		const browser = new Browser(h);
+		await browser.signIn("octocat");
+		const csrf = await browser.csrf();
+		for (let i = 0; i < 10; i++) {
+			const res = await browser.post({ csrf, user_code: "BBBB-BBBB", decision: "review" });
+			expect(res.status).toBe(404);
+		}
+		const githubCallsBefore = h.github.requests.length;
+
+		// Even the right code is refused now.
+		const res = await browser.post({ csrf, user_code: code.user_code, decision: "approve" });
+		expect(res.status).toBe(429);
+		expect(res.headers.get("retry-after")).toBe("60");
+		expect(await res.text()).toContain("Too many codes entered");
+		expect(h.github.requests.length).toBe(githubCallsBefore);
+		expect(await allRows("SELECT status FROM device_codes")).toEqual([{ status: "pending" }]);
+		expect(h.limits.codeEntry.calls.every((k) => k === "id:1")).toBe(true);
+
+		// Another approver is counted on their own.
+		const other = new Browser(h);
+		await other.signIn("writer-wu");
+		const ok = await other.decide(code.user_code, "review");
+		expect(ok.status).toBe(200);
+
+		// And the window moves on.
+		h.advance(60);
+		const later = await browser.post({ csrf, user_code: code.user_code, decision: "review" });
+		expect(later.status).not.toBe(429);
+	});
+
+	it("doesn't count requests that fail the CSRF check", async () => {
+		const browser = new Browser(h);
+		await browser.signIn("octocat");
+		for (let i = 0; i < 12; i++) {
+			const res = await browser.post({ csrf: "wrong", user_code: "BBBB-BBBB", decision: "review" });
+			expect(res.status).toBe(403);
+		}
+		expect(h.limits.codeEntry.calls).toEqual([]);
+	});
+});

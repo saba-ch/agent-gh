@@ -228,7 +228,7 @@ export class GitHubClient {
 			}
 			return { id: minted.repositoryIds[0] as number, fullName: repoFullName };
 		} finally {
-			await this.#revokeToken(minted.token);
+			await this.revokeInstallationToken(minted.token);
 		}
 	}
 
@@ -300,22 +300,28 @@ export class GitHubClient {
 			}
 			return mapped;
 		} finally {
-			await this.#revokeToken(minted.token);
+			await this.revokeInstallationToken(minted.token);
 		}
 	}
 
-	/** Revokes an installation token. Never throws: the token expires anyway. */
-	async #revokeToken(token: string): Promise<void> {
+	/**
+	 * Revokes an installation token with `DELETE /installation/token`. Never
+	 * throws: the token expires within the hour anyway.
+	 */
+	async revokeInstallationToken(token: string): Promise<void> {
 		try {
 			const res = await this.#request(
 				"DELETE",
 				"/installation/token",
 				{ token },
-				"revoke a lookup token",
+				"revoke an installation token",
 			);
 			if (res.status !== 204) console.warn(`GitHub answered ${res.status} to a token revoke`);
 		} catch (err) {
-			console.warn("Couldn't revoke a lookup token", err instanceof Error ? err.message : err);
+			console.warn(
+				"Couldn't revoke an installation token",
+				err instanceof Error ? err.message : err,
+			);
 		}
 	}
 

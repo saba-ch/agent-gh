@@ -1,8 +1,11 @@
 import { env } from "cloudflare:workers";
 import { DEVICE_CODE_GRANT_TYPE, ROLES } from "@agent-gh/shared";
 import { createApp } from "../src/app.ts";
+import { decideDeviceCode, findPendingByUserCode } from "../src/device/store.ts";
+import type { Policy } from "../src/policy.ts";
 import { setInstallationStatus, upsertInstallation, upsertRepos } from "../src/registry.ts";
 import { FakeGitHub, type FakeInstallation, type FakeUser } from "./fake-github.ts";
+import { type FakeRateLimiter, fakeRateLimits } from "./fake-rate-limit.ts";
 import { generateTestKeyPair, type TestKeyPair } from "./keys.ts";
 import { testEnv } from "./test-env.ts";
 
@@ -46,12 +49,19 @@ export interface Harness {
 	advance(seconds: number): void;
 	request(path: string, init?: RequestInit): Promise<Response>;
 	env: Env;
+	/** The fake rate limiters, with production limits on the fake clock. */
+	limits: Record<"token" | "deviceCode" | "codeEntry", FakeRateLimiter>;
+}
+
+export interface HarnessOptions {
+	policy?: Policy;
 }
 
 export async function makeHarness(
 	// Cloned, so a test can change who has access without touching other tests.
 	installations: FakeInstallation[] = structuredClone([ACME]),
 	envOverrides: { [K in keyof Env]?: unknown } = {},
+	options: HarnessOptions = {},
 ): Promise<Harness> {
 	keys ??= await generateTestKeyPair();
 	let now = START_MS;
@@ -63,7 +73,13 @@ export async function makeHarness(
 		users: USERS,
 		now: () => now,
 	});
-	const app = createApp({ fetch: github.fetch, now: () => now });
+	const limits = fakeRateLimits(() => now);
+	const app = createApp({
+		fetch: github.fetch,
+		now: () => now,
+		rateLimits: limits,
+		...(options.policy ? { policy: options.policy } : {}),
+	});
 	const workerEnv = testEnv({ GH_APP_KEY: keys.pkcs1Pem, ...envOverrides });
 	return {
 		github,
@@ -75,6 +91,7 @@ export async function makeHarness(
 		},
 		request: async (path, init) => app.request(`${ORIGIN}${path}`, init, workerEnv),
 		env: workerEnv,
+		limits,
 	};
 }
 
@@ -144,4 +161,36 @@ export async function poll(h: Harness, deviceCode: string) {
 		formPost({ grant_type: DEVICE_CODE_GRANT_TYPE, device_code: deviceCode }),
 	);
 	return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+}
+
+/**
+ * A whole device login, approved straight in the store (the approval page
+ * has its own tests): returns the session token the agent ends up holding.
+ */
+export async function loginSession(
+	h: Harness,
+	body: Record<string, unknown> = { repo: "acme/docs", role: "contributor", machine: "laptop" },
+	approver = "octocat",
+): Promise<{ token: string; sessionId: string }> {
+	const started = await startLogin(h, body, { "cf-connecting-ip": "198.51.100.1" });
+	const code = await findPendingByUserCode(env.DB, started.user_code, h.nowS());
+	if (!code) throw new Error("loginSession: no pending code");
+	if (!(await decideDeviceCode(env.DB, code, "approved", approver, h.nowS()))) {
+		throw new Error("loginSession: approval failed");
+	}
+	const polled = await poll(h, started.device_code);
+	if (polled.status !== 200) throw new Error(`loginSession: poll answered ${polled.status}`);
+	return {
+		token: polled.body.access_token as string,
+		sessionId: polled.body.session_id as string,
+	};
+}
+
+/** Calls POST /token with a session token. */
+export async function mintToken(h: Harness, token: string, headers: Record<string, string> = {}) {
+	const res = await h.request("/token", {
+		method: "POST",
+		headers: { authorization: `Bearer ${token}`, ...headers },
+	});
+	return { res, status: res.status, body: (await res.json()) as Record<string, unknown> };
 }

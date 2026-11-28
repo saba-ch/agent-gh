@@ -96,7 +96,8 @@ describe("POST /device/code", () => {
 	it("gives every code a different user code and device code", async () => {
 		const seen = new Set<string>();
 		for (let i = 0; i < 20; i++) {
-			const code = await startLogin(h);
+			// From 20 addresses, to stay under the per-IP limit on new logins.
+			const code = await startLogin(h, undefined, { "cf-connecting-ip": `203.0.113.${i}` });
 			seen.add(code.user_code);
 			seen.add(code.device_code);
 		}

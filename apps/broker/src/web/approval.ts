@@ -13,6 +13,7 @@ import type { RepoPermission } from "../github/client.ts";
 import { GitHubError } from "../github/errors.ts";
 import { GitHubOAuthError } from "../github/oauth.ts";
 import { APPROVER_PERMISSION, mayApprove } from "../policy.ts";
+import { limiterFor, RATE_LIMITS } from "../rate-limit.ts";
 import { enterCodePage, messagePage, reviewPage, signInPage } from "./pages.ts";
 import {
 	completeSignIn,
@@ -33,7 +34,8 @@ import {
  *   POST /device            review a code, then approve or deny it
  *
  * Every POST needs the signed-in session's cookie and its CSRF token, and
- * an Origin header, when the browser sends one, of this broker. The
+ * an Origin header, when the browser sends one, of this broker. Each POST
+ * counts against the approver's code entry limit (10 per 60 s). The
  * approver's repo permission is read from GitHub when the code is reviewed
  * and again when it is approved or denied, and the App must still have the
  * repo.
@@ -252,6 +254,25 @@ export function registerApprovalRoutes(app: Hono<AppEnv>, deps: BrokerDeps) {
 				400,
 			);
 		}
+		// Each code entry counts against the approver (RFC 8628 section 5.1),
+		// so a signed-in account can't walk the user code space.
+		const approverKey =
+			session.githubUserId !== null ? `id:${session.githubUserId}` : `login:${login.toLowerCase()}`;
+		if (!(await limiterFor(c.env, deps, "codeEntry").limit(approverKey))) {
+			const { limit, period } = RATE_LIMITS.codeEntry;
+			c.header("Retry-After", String(period));
+			return c.html(
+				messagePage({
+					title: "Slow down",
+					message: `Too many codes entered: ${limit} per ${period / 60} minute. Wait a minute and try again.`,
+					kind: "warn",
+					login,
+					again: true,
+				}),
+				429,
+			);
+		}
+
 		const userCode = normalizeUserCode(form.get("user_code") ?? "");
 		const code = userCode ? await findPendingByUserCode(c.env.DB, userCode, now) : null;
 		if (!code) {

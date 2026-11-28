@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { type BrokerDeps, ConfigError } from "./config.ts";
 import { deviceCodeHandler, deviceTokenHandler } from "./device/routes.ts";
+import { registerApprovalRoutes } from "./web/approval.ts";
 import { handleGitHubWebhook } from "./webhooks/route.ts";
 
 export type AppEnv = { Bindings: Env };
@@ -27,6 +28,7 @@ export function createApp(deps: BrokerDeps = {}) {
 
 	app.post("/device/code", deviceCodeHandler(deps));
 	app.post("/device/token", deviceTokenHandler(deps));
+	registerApprovalRoutes(app, deps);
 
 	app.notFound((c) => c.json({ error: "not_found" }, 404));
 

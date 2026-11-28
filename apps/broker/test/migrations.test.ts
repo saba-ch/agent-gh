@@ -64,7 +64,7 @@ describe("0001_init migration", () => {
 		const { results } = await env.DB.prepare("SELECT name FROM d1_migrations").all<{
 			name: string;
 		}>();
-		expect(results.map((r) => r.name)).toEqual(["0001_init.sql"]);
+		expect(results.map((r) => r.name)).toEqual(["0001_init.sql", "0002_web_session_sign_in.sql"]);
 	});
 
 	it("accepts exactly the shared role names", async () => {

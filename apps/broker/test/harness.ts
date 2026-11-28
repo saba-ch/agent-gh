@@ -2,7 +2,7 @@ import { env } from "cloudflare:workers";
 import { DEVICE_CODE_GRANT_TYPE, ROLES } from "@agent-gh/shared";
 import { createApp } from "../src/app.ts";
 import { setInstallationStatus, upsertInstallation, upsertRepos } from "../src/registry.ts";
-import { FakeGitHub, type FakeInstallation } from "./fake-github.ts";
+import { FakeGitHub, type FakeInstallation, type FakeUser } from "./fake-github.ts";
 import { generateTestKeyPair, type TestKeyPair } from "./keys.ts";
 import { testEnv } from "./test-env.ts";
 
@@ -21,13 +21,25 @@ export const ACME: FakeInstallation = {
 	permissions: ROLES.maintainer,
 	account: { login: "acme", type: "Organization" },
 	repos: [
-		{ id: 10, fullName: "acme/docs" },
-		{ id: 11, fullName: "acme/api" },
+		{
+			id: 10,
+			fullName: "acme/docs",
+			collaborators: { octocat: "admin", "writer-wu": "write", "reader-ray": "read" },
+		},
+		{ id: 11, fullName: "acme/api", collaborators: { octocat: "admin" } },
 	],
 };
 
+export const USERS: FakeUser[] = [
+	{ id: 1, login: "octocat" },
+	{ id: 3, login: "writer-wu" },
+	{ id: 5, login: "reader-ray" },
+	{ id: 6, login: "outsider-oz" },
+];
+
 export interface Harness {
 	github: FakeGitHub;
+	installations: FakeInstallation[];
 	/** Current fake time in ms. */
 	nowMs(): number;
 	nowS(): number;
@@ -37,7 +49,8 @@ export interface Harness {
 }
 
 export async function makeHarness(
-	installations: FakeInstallation[] = [ACME],
+	// Cloned, so a test can change who has access without touching other tests.
+	installations: FakeInstallation[] = structuredClone([ACME]),
 	envOverrides: { [K in keyof Env]?: unknown } = {},
 ): Promise<Harness> {
 	keys ??= await generateTestKeyPair();
@@ -47,12 +60,14 @@ export async function makeHarness(
 		clientSecret: env.GH_APP_CLIENT_SECRET,
 		publicKey: keys.publicKey,
 		installations,
+		users: USERS,
 		now: () => now,
 	});
 	const app = createApp({ fetch: github.fetch, now: () => now });
 	const workerEnv = testEnv({ GH_APP_KEY: keys.pkcs1Pem, ...envOverrides });
 	return {
 		github,
+		installations,
 		nowMs: () => now,
 		nowS: () => Math.floor(now / 1000),
 		advance(seconds) {

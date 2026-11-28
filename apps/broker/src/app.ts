@@ -1,14 +1,16 @@
 import { Hono } from "hono";
 import { type BrokerDeps, ConfigError } from "./config.ts";
 import { deviceCodeHandler, deviceTokenHandler } from "./device/routes.ts";
+import { logoutHandler, tokenHandler } from "./token/routes.ts";
 import { registerApprovalRoutes } from "./web/approval.ts";
 import { handleGitHubWebhook } from "./webhooks/route.ts";
 
 export type AppEnv = { Bindings: Env };
 
 /**
- * Builds the broker's Hono app. `deps` swaps the fetch used to reach GitHub
- * and the clock, for tests; production uses the defaults.
+ * Builds the broker's Hono app. `deps` swaps the fetch used to reach GitHub,
+ * the clock, the rate limiters and the policy, for tests; production uses
+ * the defaults.
  */
 export function createApp(deps: BrokerDeps = {}) {
 	const app = new Hono<AppEnv>();
@@ -29,6 +31,9 @@ export function createApp(deps: BrokerDeps = {}) {
 	app.post("/device/code", deviceCodeHandler(deps));
 	app.post("/device/token", deviceTokenHandler(deps));
 	registerApprovalRoutes(app, deps);
+
+	app.post("/token", tokenHandler(deps));
+	app.delete("/session", logoutHandler(deps));
 
 	app.notFound((c) => c.json({ error: "not_found" }, 404));
 

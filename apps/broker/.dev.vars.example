@@ -1,2 +1,11 @@
 # Copy to .dev.vars for `wrangler dev`. Never commit real values.
 GH_WEBHOOK_SECRET=dev-only-webhook-secret
+GH_APP_CLIENT_ID=Iv23liDEVCLIENT0001
+GH_APP_CLIENT_SECRET=dev-only-client-secret
+# The App's private key PEM on one line, with \n for line breaks.
+# `pnpm dev:fake-github` prints a dev-only key and these values for you.
+GH_APP_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+# Point both at a local fake GitHub (`pnpm dev:fake-github`) to try the login
+# flow without a real App. Leave them out to use github.com.
+GITHUB_URL=http://localhost:8788
+GITHUB_API_URL=http://localhost:8788

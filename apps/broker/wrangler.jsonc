@@ -6,9 +6,19 @@
 	"observability": {
 		"enabled": true
 	},
+	// Where GitHub lives. Change both for GitHub Enterprise Server, or point
+	// them at a local fake GitHub for `wrangler dev` (see .dev.vars.example).
+	"vars": {
+		"GITHUB_URL": "https://github.com",
+		"GITHUB_API_URL": "https://api.github.com"
+	},
 	// Set with `wrangler secret put`; for `wrangler dev`, put them in .dev.vars.
+	// GH_APP_KEY: the App's private key PEM (PKCS#1 as downloaded, or PKCS#8).
+	// GH_APP_CLIENT_ID / GH_APP_CLIENT_SECRET: the App's client ID and a client
+	// secret, for App JWTs and the approver's GitHub sign-in.
+	// GH_WEBHOOK_SECRET: the App's webhook secret.
 	"secrets": {
-		"required": ["GH_WEBHOOK_SECRET"]
+		"required": ["GH_APP_KEY", "GH_APP_CLIENT_ID", "GH_APP_CLIENT_SECRET", "GH_WEBHOOK_SECRET"]
 	},
 	"d1_databases": [
 		{

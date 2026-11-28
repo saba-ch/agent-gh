@@ -8,7 +8,8 @@
 		"typecheck": "wrangler types --check && tsc --noEmit && tsc --noEmit -p test && tsc --noEmit -p scripts",
 		"test": "vitest run",
 		"db:migrate:local": "wrangler d1 migrations apply agent-gh --local",
-		"smoke:mint": "node scripts/smoke-mint.ts"
+		"smoke:mint": "node scripts/smoke-mint.ts",
+		"dev:fake-github": "node scripts/dev-fake-github.ts"
 	},
 	"dependencies": {
 		"@agent-gh/shared": "workspace:*",

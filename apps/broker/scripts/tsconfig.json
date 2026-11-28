@@ -4,5 +4,11 @@
 		"lib": ["es2024", "dom"],
 		"types": ["node"]
 	},
-	"include": ["./**/*.ts", "../src/github"]
+	"include": [
+		"./**/*.ts",
+		"../src/github",
+		"../test/fake-github.ts",
+		"../test/keys.ts",
+		"../test/jwt-verify.ts"
+	]
 }

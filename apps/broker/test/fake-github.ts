@@ -11,9 +11,24 @@ import { decodeJwt, verifyJwt } from "./jwt-verify.ts";
  * `fake.requests` so tests can assert exactly what was sent.
  */
 
+/** A repo role on GitHub, as `role_name` has it. */
+export type FakeRepoRole = "admin" | "maintain" | "write" | "triage" | "read";
+
+export interface FakeRepo {
+	id: number;
+	fullName: string;
+	/** GitHub users with a role on the repo, by login. Anyone else has none. */
+	collaborators?: Record<string, FakeRepoRole>;
+}
+
+export interface FakeUser {
+	id: number;
+	login: string;
+}
+
 export interface FakeInstallation {
 	id: number;
-	repos: { id: number; fullName: string }[];
+	repos: FakeRepo[];
 	/** What the installation was granted; tokens can't exceed it. */
 	permissions: Permissions;
 	/** Defaults to an Organization named after the first repo's owner. */
@@ -31,8 +46,12 @@ export interface RecordedRequest {
 
 export interface FakeGitHubOptions {
 	clientId: string;
+	/** The App's client secret, for the OAuth endpoints. */
+	clientSecret?: string;
 	publicKey: CryptoKey;
 	installations: FakeInstallation[];
+	/** GitHub users who can sign in with the App's OAuth. */
+	users?: FakeUser[];
 	/** Fake clock in milliseconds, for JWT checks and token expiry. */
 	now?: () => number;
 }
@@ -44,8 +63,18 @@ export class FakeGitHub {
 	readonly #options: FakeGitHubOptions;
 	#override: Override | undefined;
 	#minted = 0;
-	/** Tokens minted and not revoked. */
+	/** Installation tokens minted and not revoked. */
 	readonly liveTokens = new Set<string>();
+	/** Which installation and repos each installation token covers. */
+	readonly #tokenScopes = new Map<string, { installationId: number; repoIds: number[] }>();
+	/** OAuth codes handed out by authorize() and not yet exchanged. */
+	readonly #oauthCodes = new Map<
+		string,
+		{ login: string; redirectUri: string; codeChallenge: string | null; expiresAt: number }
+	>();
+	/** User tokens from the OAuth exchange and not revoked. */
+	readonly liveUserTokens = new Map<string, FakeUser>();
+	#issued = 0;
 
 	constructor(options: FakeGitHubOptions) {
 		this.#options = options;
@@ -59,11 +88,18 @@ export class FakeGitHub {
 	readonly fetch: typeof fetch = async (input, init) => {
 		const request = new Request(input, init);
 		const text = await request.text();
+		const form = (request.headers.get("content-type") ?? "").startsWith(
+			"application/x-www-form-urlencoded",
+		);
 		const recorded: RecordedRequest = {
 			method: request.method,
 			url: new URL(request.url),
 			headers: request.headers,
-			body: text ? JSON.parse(text) : undefined,
+			body: !text
+				? undefined
+				: form
+					? Object.fromEntries(new URLSearchParams(text))
+					: JSON.parse(text),
 		};
 		this.requests.push(recorded);
 		if (this.#override) return this.#override(recorded);
@@ -86,12 +122,132 @@ export class FakeGitHub {
 			return this.#repoInstallation(fullName);
 		}
 		if (req.method === "DELETE" && path === "/installation/token") {
-			const auth = req.headers.get("authorization") ?? "";
-			const token = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
+			const token = bearerOf(req);
 			if (!this.liveTokens.delete(token)) return json(401, { message: "Bad credentials" });
+			this.#tokenScopes.delete(token);
+			return new Response(null, { status: 204 });
+		}
+		const permission = path.match(
+			/^\/repos\/([^/]+)\/([^/]+)\/collaborators\/([^/]+)\/permission$/,
+		);
+		if (req.method === "GET" && permission) {
+			const fullName = `${decodeURIComponent(permission[1] ?? "")}/${decodeURIComponent(permission[2] ?? "")}`;
+			return this.#permission(req, fullName, decodeURIComponent(permission[3] ?? ""));
+		}
+		if (req.method === "POST" && path === "/login/oauth/access_token") return this.#exchange(req);
+		if (req.method === "GET" && path === "/user") {
+			const user = this.liveUserTokens.get(bearerOf(req));
+			if (!user) return json(401, { message: "Bad credentials" });
+			return json(200, { login: user.login, id: user.id, type: "User", site_admin: false });
+		}
+		const revoke = path.match(/^\/applications\/([^/]+)\/token$/);
+		if (req.method === "DELETE" && revoke) {
+			const expected = `Basic ${btoa(`${this.#options.clientId}:${this.#options.clientSecret ?? ""}`)}`;
+			if (decodeURIComponent(revoke[1] ?? "") !== this.#options.clientId) {
+				return json(404, { message: "Not Found" });
+			}
+			if (req.headers.get("authorization") !== expected) {
+				return json(401, { message: "Bad credentials" });
+			}
+			const token = (req.body as { access_token?: unknown } | undefined)?.access_token;
+			if (typeof token !== "string" || !this.liveUserTokens.delete(token)) {
+				return json(404, { message: "Not Found" });
+			}
 			return new Response(null, { status: 204 });
 		}
 		return json(404, { message: "Not Found" });
+	}
+
+	/**
+	 * Plays the approver's browser at GitHub's authorize page: given the URL the
+	 * broker redirected to, returns the callback URL GitHub would send the
+	 * browser back to, with a fresh code for this user.
+	 */
+	authorize(authorizeUrl: string, login: string): URL {
+		const url = new URL(authorizeUrl);
+		if (url.pathname !== "/login/oauth/authorize") throw new Error(`not an authorize URL: ${url}`);
+		if (url.searchParams.get("client_id") !== this.#options.clientId) {
+			throw new Error("authorize: wrong client_id");
+		}
+		if (!this.#user(login)) throw new Error(`authorize: no fake user ${login}`);
+		const redirectUri = url.searchParams.get("redirect_uri") ?? "";
+		const method = url.searchParams.get("code_challenge_method");
+		const challenge = url.searchParams.get("code_challenge");
+		if (challenge !== null && method !== "S256") throw new Error("authorize: PKCE must be S256");
+		const code = `fakecode${String(++this.#issued).padStart(12, "0")}`;
+		this.#oauthCodes.set(code, {
+			login,
+			redirectUri,
+			codeChallenge: challenge,
+			expiresAt: this.#now() + 600_000,
+		});
+		const callback = new URL(redirectUri);
+		callback.searchParams.set("code", code);
+		const state = url.searchParams.get("state");
+		if (state !== null) callback.searchParams.set("state", state);
+		return callback;
+	}
+
+	async #exchange(req: RecordedRequest): Promise<Response> {
+		const b = (req.body ?? {}) as Record<string, string | undefined>;
+		const error = (error: string) => json(200, { error, error_description: error });
+		if (b.client_id !== this.#options.clientId || b.client_secret !== this.#options.clientSecret) {
+			return error("incorrect_client_credentials");
+		}
+		const grant = b.code ? this.#oauthCodes.get(b.code) : undefined;
+		if (!grant || !b.code) return error("bad_verification_code");
+		// One use, like GitHub's codes.
+		this.#oauthCodes.delete(b.code);
+		if (grant.expiresAt <= this.#now()) return error("bad_verification_code");
+		if (b.redirect_uri !== grant.redirectUri) return error("redirect_uri_mismatch");
+		if (grant.codeChallenge !== null) {
+			const digest = new Uint8Array(
+				await crypto.subtle.digest("SHA-256", new TextEncoder().encode(b.code_verifier ?? "")),
+			);
+			const computed = btoa(String.fromCharCode(...digest))
+				.replace(/\+/g, "-")
+				.replace(/\//g, "_")
+				.replace(/=+$/, "");
+			if (computed !== grant.codeChallenge) return error("bad_verification_code");
+		}
+		const user = this.#user(grant.login);
+		if (!user) return error("bad_verification_code");
+		const token = `ghu_fake${String(++this.#issued).padStart(28, "0")}`;
+		this.liveUserTokens.set(token, user);
+		return json(200, { access_token: token, token_type: "bearer", scope: "" });
+	}
+
+	#permission(req: RecordedRequest, fullName: string, login: string): Response {
+		const scope = this.#tokenScopes.get(bearerOf(req));
+		if (!scope) return json(401, { message: "Bad credentials" });
+		const installation = this.#options.installations.find((i) => i.id === scope.installationId);
+		const repo = installation?.repos.find(
+			(r) => r.fullName.toLowerCase() === fullName.toLowerCase(),
+		);
+		if (!repo || !scope.repoIds.includes(repo.id)) return json(404, { message: "Not Found" });
+		const user = this.#user(login);
+		if (!user) return json(404, { message: `${login} is not a user` });
+		const role =
+			Object.entries(repo.collaborators ?? {}).find(
+				([name]) => name.toLowerCase() === login.toLowerCase(),
+			)?.[1] ?? null;
+		const legacy =
+			role === "admin"
+				? "admin"
+				: role === "maintain" || role === "write"
+					? "write"
+					: role
+						? "read"
+						: "none";
+		return json(200, {
+			permission: legacy,
+			role_name: role ?? "none",
+			user: { login: user.login, id: user.id },
+		});
+	}
+
+	#user(login: string): FakeUser | undefined {
+		return this.#options.users?.find((u) => u.login.toLowerCase() === login.toLowerCase());
 	}
 
 	#repoInstallation(fullName: string): Response {
@@ -190,6 +346,7 @@ export class FakeGitHub {
 		this.#minted += 1;
 		const token = `ghs_fake${String(this.#minted).padStart(32, "0")}`;
 		this.liveTokens.add(token);
+		this.#tokenScopes.set(token, { installationId, repoIds: repos.map((r) => r.id) });
 		return json(201, {
 			token,
 			expires_at: new Date(this.#now() + 3600_000).toISOString().replace(/\.\d{3}Z$/, "Z"),
@@ -202,6 +359,11 @@ export class FakeGitHub {
 	#now(): number {
 		return this.#options.now?.() ?? Date.now();
 	}
+}
+
+function bearerOf(req: RecordedRequest): string {
+	const auth = req.headers.get("authorization") ?? "";
+	return auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
 }
 
 function accountOf(installation: FakeInstallation): { login: string; type: string } {

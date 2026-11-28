@@ -1,4 +1,21 @@
 export {
+	DEVICE_CODE_GRANT_TYPE,
+	DEVICE_CODE_LIFETIME_S,
+	DEVICE_POLL_INTERVAL_S,
+	type DeviceCodeRequest,
+	type DeviceCodeResponse,
+	type DeviceTokenError,
+	type DeviceTokenErrorCode,
+	type DeviceTokenResponse,
+	formatUserCode,
+	isMachineName,
+	MACHINE_NAME_MAX_LENGTH,
+	normalizeUserCode,
+	SESSION_TOKEN_PREFIX,
+	USER_CODE_ALPHABET,
+	USER_CODE_LENGTH,
+} from "./device.ts";
+export {
 	isRoleName,
 	PERMISSION_LEVELS,
 	PERMISSION_NAMES,

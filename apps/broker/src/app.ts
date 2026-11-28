@@ -1,0 +1,31 @@
+import { Hono } from "hono";
+
+export type AppEnv = { Bindings: Env };
+
+/**
+ * Builds the broker's Hono app. Routes for device login, token exchange and
+ * webhooks land here in later milestones.
+ */
+export function createApp() {
+	const app = new Hono<AppEnv>();
+
+	// Liveness plus a round trip to D1, so a missing or broken binding shows up.
+	app.get("/healthz", async (c) => {
+		try {
+			await c.env.DB.prepare("SELECT 1").first();
+			return c.json({ ok: true, db: true });
+		} catch (err) {
+			console.error("healthz: D1 query failed", err);
+			return c.json({ ok: false, db: false }, 503);
+		}
+	});
+
+	app.notFound((c) => c.json({ error: "not_found" }, 404));
+
+	app.onError((err, c) => {
+		console.error("unhandled error", err);
+		return c.json({ error: "internal_error" }, 500);
+	});
+
+	return app;
+}

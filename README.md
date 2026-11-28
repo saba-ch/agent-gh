@@ -14,17 +14,20 @@ GitHub App key, keeps a revocable session per approved agent, and exchanges it
 for short-lived installation tokens scoped to one repo and one role. Self-host it
 with your own GitHub App, or use a hosted instance running this same code.
 
-> **Status:** early development. Milestones 1 and 2 are in place: the Worker,
-> the D1 schema and the test setup, plus the token minting core (roles, App
-> key loading, App JWTs and per-repo installation tokens). Login, webhooks and
-> the git and gh integration are not built yet, so nothing above works yet.
+> **Status:** early development. Milestones 1 to 3 are in place: the Worker,
+> the D1 schema and the test setup; the token minting core (roles, App key
+> loading, App JWTs and per-repo installation tokens); and the GitHub webhook
+> that keeps the installation registry current and revokes sessions when access
+> is removed. Login and the git and gh integration are not built yet, so
+> nothing above works yet.
 
 ## Repo layout
 
 ```
 apps/broker/            Cloudflare Worker (Hono) + D1
-  src/                  routes (today: GET /healthz)
+  src/                  routes (GET /healthz, POST /webhooks/github), registry
   src/github/           App key loader, App JWT, token minting, typed errors
+  src/webhooks/         webhook signature check and event handling
   scripts/              smoke tests against a real GitHub App
   migrations/           D1 schema migrations
   test/                 vitest tests running in workerd with a local D1
@@ -54,8 +57,9 @@ curl localhost:8787/healthz
 # {"ok":true,"db":true}
 ```
 
-No Cloudflare account is needed for any of this: tests and `wrangler dev` use a
-local D1. The `d1_databases` entry in `wrangler.jsonc` has no `database_id`
+For `wrangler dev`, copy `.dev.vars.example` to `.dev.vars` (gitignored); it
+holds a dev-only webhook secret. No Cloudflare account is needed for any of
+this: tests and `wrangler dev` use a local D1. The `d1_databases` entry in `wrangler.jsonc` has no `database_id`
 yet; deployment comes in a later milestone.
 
 After changing bindings in `wrangler.jsonc`, run `pnpm --filter broker types` to
@@ -130,6 +134,43 @@ pnpm smoke:mint
 ```
 
 Keep the key file outside the repo; `*.pem` is gitignored as a backstop.
+
+## Webhooks and the installation registry
+
+The App's webhook URL is `POST /webhooks/github`, and its webhook secret is the
+Worker secret `GH_WEBHOOK_SECRET` (declared in `wrangler.jsonc`).
+
+- Every delivery must carry a valid `X-Hub-Signature-256` (HMAC SHA-256 of the
+  raw body), checked in constant time with `crypto.subtle.verify` before
+  anything else. A bad or missing signature gets 401. Without a secret
+  configured, every delivery is refused.
+- Each delivery is applied once. Its `X-GitHub-Delivery` id is recorded in the
+  same D1 batch as its writes, so a replay or redelivery answers 200 with
+  `"duplicate": true` and changes nothing, and a failed batch records nothing.
+- Events the broker doesn't handle get 204 and leave no trace.
+
+| Event                       | Action                     | Effect                                           |
+| --------------------------- | -------------------------- | ------------------------------------------------ |
+| `installation`              | `created`                  | store the installation and its repos             |
+| `installation`              | `new_permissions_accepted` | refresh the installation                         |
+| `installation`              | `unsuspend`                | mark it active (revoked sessions stay revoked)   |
+| `installation`              | `suspend`                  | mark it suspended, revoke its sessions           |
+| `installation`              | `deleted`                  | mark it deleted, drop its repos, revoke sessions |
+| `installation_repositories` | `added`                    | store the repos                                  |
+| `installation_repositories` | `removed`                  | drop the repos, revoke sessions on them          |
+
+Each event writes an audit row, and each revoked session one more
+(`session.revoked`, actor `github`). A deleted installation id is never used
+again, since GitHub gives a reinstall a new id, so a late or out of order
+delivery can't bring it back.
+
+When the registry has no row for a repo (a missed webhook), `resolveRepo` asks
+GitHub with `GET /repos/{owner}/{repo}/installation`, then learns the repo's id
+by minting a `metadata: read` token for that one repo, which it revokes at once.
+The answer is saved, so a missed webhook never blocks a login.
+
+Test fixtures follow the payloads in GitHub's webhook docs and are signed in
+the tests. Real deliveries get checked against them with a real App later.
 
 ## License
 

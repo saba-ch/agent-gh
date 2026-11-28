@@ -233,12 +233,30 @@ describe("POST /webhooks/github: dedupe by X-GitHub-Delivery", () => {
 		expect((await repos()).map((r) => r.repo_id)).toEqual([10]);
 	});
 
-	it("rolls back every write when the delivery was recorded concurrently", async () => {
+	it("writes nothing when a racing copy recorded the delivery after the check", async () => {
 		const now = NOW_S();
-		// Stand in for a concurrent copy of the same delivery: the batch inserts
-		// d-3 itself, so a second insert of d-3 inside it collides.
+		await env.DB.prepare(
+			"INSERT INTO webhook_deliveries (delivery_id, event, action, received_at) VALUES ('d-3', 'installation', 'created', ?)",
+		)
+			.bind(now)
+			.run();
+		// A D1 whose duplicate check runs before the racing copy commits: the
+		// SELECT finds nothing, so only the batch's own insert can catch it.
+		const racing = new Proxy(env.DB, {
+			get(target, prop) {
+				if (prop === "prepare") {
+					return (sql: string) =>
+						sql.startsWith("SELECT 1 FROM webhook_deliveries")
+							? { bind: () => ({ first: async () => null }) }
+							: target.prepare(sql);
+				}
+				const value = Reflect.get(target, prop, target);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		}) as D1Database;
+
 		const applied = await applyDelivery(
-			env.DB,
+			racing,
 			{ deliveryId: "d-3", event: "installation", action: "created", now },
 			[
 				upsertInstallation(
@@ -246,13 +264,29 @@ describe("POST /webhooks/github: dedupe by X-GitHub-Delivery", () => {
 					{ id: 1, accountLogin: "acme", accountType: "Organization", initialStatus: "active" },
 					now,
 				),
-				env.DB.prepare(
-					"INSERT INTO webhook_deliveries (delivery_id, event, action, received_at) VALUES ('d-3', 'x', 'y', 1)",
-				),
 			],
 		);
 		expect(applied).toBe(false);
 		expect(await installations()).toEqual([]);
+		expect(await allRows("SELECT delivery_id FROM webhook_deliveries")).toEqual([
+			{ delivery_id: "d-3" },
+		]);
+	});
+
+	it("records nothing when one of the writes fails", async () => {
+		const now = NOW_S();
+		await expect(
+			applyDelivery(env.DB, { deliveryId: "d-4", event: "installation", action: "created", now }, [
+				upsertInstallation(
+					env.DB,
+					{ id: 1, accountLogin: "acme", accountType: "Organization", initialStatus: "active" },
+					now,
+				),
+				env.DB.prepare("INSERT INTO installations (id) VALUES (2)"),
+			]),
+		).rejects.toThrow();
+		expect(await installations()).toEqual([]);
+		// Not marked as seen, so GitHub's redelivery can still apply it.
 		expect(await allRows("SELECT delivery_id FROM webhook_deliveries")).toEqual([]);
 	});
 });

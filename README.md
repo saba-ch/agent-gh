@@ -14,21 +14,24 @@ GitHub App key, keeps a revocable session per approved agent, and exchanges it
 for short-lived installation tokens scoped to one repo and one role. Self-host it
 with your own GitHub App, or use a hosted instance running this same code.
 
-> **Status:** early development. Milestones 1 to 3 are in place: the Worker,
+> **Status:** early development. Milestones 1 to 4 are in place: the Worker,
 > the D1 schema and the test setup; the token minting core (roles, App key
-> loading, App JWTs and per-repo installation tokens); and the GitHub webhook
-> that keeps the installation registry current and revokes sessions when access
-> is removed. Login and the git and gh integration are not built yet, so
-> nothing above works yet.
+> loading, App JWTs and per-repo installation tokens); the GitHub webhook that
+> keeps the installation registry current and revokes sessions when access is
+> removed; and device login with the approval page, which ends in a broker
+> session. Exchanging that session for tokens and the git and gh integration
+> are not built yet, so the commands above don't work yet.
 
 ## Repo layout
 
 ```
 apps/broker/            Cloudflare Worker (Hono) + D1
-  src/                  routes (GET /healthz, POST /webhooks/github), registry
-  src/github/           App key loader, App JWT, token minting, typed errors
+  src/                  app and routes, registry, config, crypto, approver policy
+  src/device/           device login API (POST /device/code, POST /device/token)
+  src/web/              approval page, approver sign-in and browser sessions
+  src/github/           App key loader, App JWT, token minting, OAuth, typed errors
   src/webhooks/         webhook signature check and event handling
-  scripts/              smoke tests against a real GitHub App
+  scripts/              local fake GitHub, smoke tests against a real GitHub App
   migrations/           D1 schema migrations
   test/                 vitest tests running in workerd with a local D1
   wrangler.jsonc        Worker and D1 config
@@ -57,17 +60,21 @@ curl localhost:8787/healthz
 # {"ok":true,"db":true}
 ```
 
-For `wrangler dev`, copy `.dev.vars.example` to `.dev.vars` (gitignored); it
-holds a dev-only webhook secret. No Cloudflare account is needed for any of
-this: tests and `wrangler dev` use a local D1. The `d1_databases` entry in `wrangler.jsonc` has no `database_id`
-yet; deployment comes in a later milestone.
+For `wrangler dev`, copy `.dev.vars.example` to `.dev.vars` (gitignored), or
+let `pnpm dev:fake-github --write-dev-vars` write it (see
+[Trying device login locally](#trying-device-login-locally)). No Cloudflare
+account is needed for any of this: tests and `wrangler dev` use a local D1. The
+`d1_databases` entry in `wrangler.jsonc` has no `database_id` yet; deployment
+comes in a later milestone.
 
 After changing bindings in `wrangler.jsonc`, run `pnpm --filter broker types` to
 regenerate `worker-configuration.d.ts` (CI fails if it is stale).
 
 ### Database
 
-`apps/broker/migrations/0001_init.sql` creates:
+`apps/broker/migrations/0001_init.sql` creates the tables below, and
+`0002_web_session_sign_in.sql` adds the OAuth PKCE verifier and the pending
+user code to `web_sessions`.
 
 | Table                | Holds                                                      |
 | -------------------- | ---------------------------------------------------------- |
@@ -171,6 +178,101 @@ The answer is saved, so a missed webhook never blocks a login.
 
 Test fixtures follow the payloads in GitHub's webhook docs and are signed in
 the tests. Real deliveries get checked against them with a real App later.
+
+## Device login
+
+An agent logs in with the OAuth 2.0 device flow (RFC 8628), and a human with
+access to the repo approves it on the broker's approval page.
+
+1. `POST /device/code` with `repo`, `role` and an optional `machine` (form or
+   JSON). The broker checks the App is installed on the repo (asking GitHub if
+   the registry has no row) and answers with a `device_code`, a `user_code`
+   like `BCDF-GHJK`, `verification_uri` (`/device`),
+   `verification_uri_complete`, `expires_in` (600) and `interval` (5).
+   Unknown repo: 404 `repo_not_installed`; suspended installation: 403
+   `installation_suspended`.
+2. The agent prints the code and link, then polls `POST /device/token` with
+   `grant_type=urn:ietf:params:oauth:grant-type:device_code` and the
+   `device_code`. Answers are the RFC 8628 errors: `authorization_pending`,
+   `slow_down` (polling faster than the interval adds 5 s to it, up to 60 s),
+   `access_denied` and `expired_token`; an unknown or used code is
+   `invalid_grant`.
+3. Once approved, the first poll gets the session: `access_token` (`agh_` plus
+   32 random bytes), `expires_in` (8 hours), `session_id`, `repo`, `role` and
+   `approver`. A code gives one session, once. The session is written in the
+   same D1 batch that consumes the code, and only if the App still has the
+   repo and the installation is active; otherwise the poll gets `access_denied`.
+
+User codes are 8 letters from `BCDFGHJKLMNPQRSTVWXZ` (no vowels, so codes
+don't spell words). Device codes and session tokens are 32 random bytes and
+only their SHA-256 is stored.
+
+### The approval page
+
+`GET /device` asks the approver to sign in with GitHub, through the App's own
+OAuth (`GH_APP_CLIENT_ID` and `GH_APP_CLIENT_SECRET`), with `state` and PKCE.
+The broker reads the GitHub user once, then revokes the user's OAuth token; it
+keeps only the login and user id.
+
+The browser session lives in D1 (`web_sessions`) behind a `__Host-agh_web`
+cookie (HttpOnly, Secure, SameSite=Lax, 15 minutes); D1 holds only the cookie's
+SHA-256. Signing in replaces the session with a new id and CSRF token. Every
+`POST /device` needs that CSRF token and, when the browser sends an Origin
+header, this broker's origin. Pages send `no-store`, a CSP with no scripts and
+`frame-ancestors 'none'`.
+
+After the approver types the code, the page shows the code, repo, role and its
+permissions, the machine name the agent gave, the agent's IP and country, when
+it asked and when the code expires, then Approve and Deny.
+
+Who may approve: the broker asks GitHub for the approver's permission on the
+repo with `GET /repos/{owner}/{repo}/collaborators/{username}/permission`,
+using an installation token cut down to `metadata: read` on that one repo
+(revoked straight after). That endpoint gives the approver's effective
+permission, including what comes through teams and org roles.
+
+| Role asked    | Approver needs on GitHub |
+| ------------- | ------------------------ |
+| `read`        | read                     |
+| `contributor` | write (or maintain)      |
+| `maintainer`  | admin                    |
+
+The check runs when the code is reviewed and again on Approve or Deny, and the
+App must still have the repo. A refused approver gets 403 and an audit row
+(`login.forbidden`). Approving writes `login.approved`, denying
+`login.denied`, and the first poll after approval `session.created`.
+
+### Secrets
+
+| Name                   | What                                                  |
+| ---------------------- | ----------------------------------------------------- |
+| `GH_APP_KEY`           | the App's private key PEM (PKCS#1 or PKCS#8)          |
+| `GH_APP_CLIENT_ID`     | the App's client ID (App JWT issuer and OAuth client) |
+| `GH_APP_CLIENT_SECRET` | the App's OAuth client secret, for approver sign-in   |
+| `GH_WEBHOOK_SECRET`    | the App's webhook secret                              |
+
+`wrangler.jsonc` declares all four as required secrets. The vars `GITHUB_URL`
+and `GITHUB_API_URL` default to github.com and api.github.com.
+
+### Trying device login locally
+
+`pnpm dev:fake-github` serves the tests' fake GitHub on port 8788, with one
+installation on `acme/docs` and an approver `octocat` with admin access whose
+GitHub sign-in succeeds at once. Each run makes a new dev-only App key.
+
+```sh
+cd apps/broker
+pnpm dev:fake-github --write-dev-vars   # writes .dev.vars for this run, then serves
+pnpm db:migrate:local
+pnpm dev                                # in another terminal
+
+curl -s localhost:8787/device/code -d repo=acme/docs -d role=contributor -d machine=laptop
+# open verification_uri_complete in a browser, sign in, review, approve
+curl -s localhost:8787/device/token \
+  -d grant_type=urn:ietf:params:oauth:grant-type:device_code -d device_code=...
+```
+
+The `__Host-` cookie needs HTTPS, which browsers waive for `localhost`.
 
 ## License
 

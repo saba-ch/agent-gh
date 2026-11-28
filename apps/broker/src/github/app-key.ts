@@ -40,7 +40,7 @@ const MIN_MODULUS_BITS = 2048;
 export async function importAppKey(pem: string): Promise<CryptoKey> {
 	const { label, der } = parsePem(pem);
 
-	let pkcs8: Uint8Array;
+	let pkcs8: Uint8Array<ArrayBuffer>;
 	if (label === "RSA PRIVATE KEY") {
 		pkcs8 = wrapPkcs1InPkcs8(der);
 	} else if (label === "PRIVATE KEY") {
@@ -64,7 +64,7 @@ export async function importAppKey(pem: string): Promise<CryptoKey> {
 		throw new AppKeyError("invalid_key", "The App key could not be imported as an RSA key.");
 	}
 
-	const bits = (key.algorithm as CryptoKeyRsaKeyAlgorithm).modulusLength;
+	const bits = (key.algorithm as { modulusLength?: unknown }).modulusLength;
 	if (typeof bits !== "number" || bits < MIN_MODULUS_BITS) {
 		throw new AppKeyError(
 			"weak_key",
@@ -76,7 +76,7 @@ export async function importAppKey(pem: string): Promise<CryptoKey> {
 
 const PEM_BLOCK = /-----BEGIN ([A-Z0-9 ]+)-----([\s\S]*?)-----END ([A-Z0-9 ]+)-----/g;
 
-function parsePem(input: string): { label: string; der: Uint8Array } {
+function parsePem(input: string): { label: string; der: Uint8Array<ArrayBuffer> } {
 	// Secrets pasted into env vars often arrive with literal "\n" sequences or
 	// Windows line endings; normalise both.
 	const text = input.replace(/\\n/g, "\n").replace(/\r/g, "").trim();
@@ -110,7 +110,7 @@ function parsePem(input: string): { label: string; der: Uint8Array } {
 	return { label, der: base64ToBytes(body) };
 }
 
-function base64ToBytes(b64: string): Uint8Array {
+function base64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
 	const bin = atob(b64);
 	const out = new Uint8Array(bin.length);
 	for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -118,14 +118,14 @@ function base64ToBytes(b64: string): Uint8Array {
 }
 
 /** DER length octets for a definite length. */
-function derLength(length: number): Uint8Array {
+function derLength(length: number): Uint8Array<ArrayBuffer> {
 	if (length < 0x80) return Uint8Array.of(length);
 	const bytes: number[] = [];
 	for (let n = length; n > 0; n = Math.floor(n / 256)) bytes.unshift(n & 0xff);
 	return Uint8Array.of(0x80 | bytes.length, ...bytes);
 }
 
-function derTlv(tag: number, value: Uint8Array): Uint8Array {
+function derTlv(tag: number, value: Uint8Array): Uint8Array<ArrayBuffer> {
 	const len = derLength(value.length);
 	const out = new Uint8Array(1 + len.length + value.length);
 	out[0] = tag;
@@ -151,7 +151,7 @@ const PKCS8_RSA_PREFIX = Uint8Array.of(
  * Wraps a PKCS#1 RSAPrivateKey (DER) in a PKCS#8 PrivateKeyInfo:
  * SEQUENCE { INTEGER 0, AlgorithmIdentifier, OCTET STRING { RSAPrivateKey } }.
  */
-export function wrapPkcs1InPkcs8(pkcs1: Uint8Array): Uint8Array {
+export function wrapPkcs1InPkcs8(pkcs1: Uint8Array): Uint8Array<ArrayBuffer> {
 	// An RSAPrivateKey is itself a DER SEQUENCE; anything else isn't PKCS#1.
 	if (pkcs1.length < 2 || pkcs1[0] !== 0x30) {
 		throw new AppKeyError("invalid_key", "The App key is not a PKCS#1 RSA private key.");

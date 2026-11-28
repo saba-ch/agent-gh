@@ -12,6 +12,8 @@ import type { Context } from "hono";
 import type { AppEnv } from "../app.ts";
 import { appClientFromEnv, type BrokerDeps, clockFrom } from "../config.ts";
 import { isRepoFullName } from "../github/client.ts";
+import { BUILT_IN_POLICY } from "../policy.ts";
+import { limiterFor, RATE_LIMITS } from "../rate-limit.ts";
 import { resolveRepo } from "../resolve-repo.ts";
 import { createDeviceCode, pollDeviceCode } from "./store.ts";
 
@@ -58,14 +60,34 @@ function requestError(
 	c: Context<AppEnv>,
 	error: string,
 	description: string,
-	status: 400 | 403 | 404 = 400,
+	status: 400 | 403 | 404 | 429 = 400,
+	headers: Record<string, string> = {},
 ) {
-	return c.json({ error, error_description: description }, status, { "Cache-Control": "no-store" });
+	return c.json({ error, error_description: description }, status, {
+		"Cache-Control": "no-store",
+		...headers,
+	});
 }
 
 export function deviceCodeHandler(deps: BrokerDeps) {
 	const clock = clockFrom(deps);
+	const policy = deps.policy ?? BUILT_IN_POLICY;
 	return async (c: Context<AppEnv>) => {
+		// Every new login is counted against the caller's IP, before any
+		// GitHub call, so the endpoint can't be used to mint codes in bulk or
+		// to probe many repos quickly.
+		const ip = c.req.header("cf-connecting-ip") ?? null;
+		if (!(await limiterFor(c.env, deps, "deviceCode").limit(ip ?? "unknown"))) {
+			const { limit, period } = RATE_LIMITS.deviceCode;
+			return requestError(
+				c,
+				"rate_limited",
+				`Too many new logins from this address: ${limit} per ${period} s.`,
+				429,
+				{ "Retry-After": String(period) },
+			);
+		}
+
 		const body = await readBody(c);
 		if (!body) {
 			return requestError(c, "invalid_request", "Send a JSON or form body with repo and role.");
@@ -83,6 +105,10 @@ export function deviceCodeHandler(deps: BrokerDeps) {
 				"invalid_request",
 				`machine must be one line of up to ${MACHINE_NAME_MAX_LENGTH} printable characters.`,
 			);
+		}
+
+		if (!policy.allowsRole(repo, role)) {
+			return requestError(c, "role_not_allowed", `The ${role} role isn't allowed on ${repo}.`, 403);
 		}
 
 		const now = clock.s();
@@ -113,7 +139,7 @@ export function deviceCodeHandler(deps: BrokerDeps) {
 				repoFullName: resolved.fullName,
 				role,
 				machine: machine ?? null,
-				ip: c.req.header("cf-connecting-ip") ?? null,
+				ip,
 				country: countryOf(c.req.raw),
 			},
 			now,

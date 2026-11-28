@@ -7,3 +7,5 @@ coverage/
 .env*
 *.log
 .DS_Store
+# GitHub App private keys must never be committed.
+*.pem

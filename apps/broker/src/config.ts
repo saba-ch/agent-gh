@@ -1,16 +1,23 @@
 import { importAppKey } from "./github/app-key.ts";
 import { GitHubClient } from "./github/client.ts";
 import { GitHubOAuth } from "./github/oauth.ts";
+import type { Policy } from "./policy.ts";
+import type { LimitName, RateLimiter } from "./rate-limit.ts";
 
 /**
  * What the broker takes from outside the Worker's env: the fetch used to
- * reach GitHub and the clock. Tests swap both; in production they default to
- * the global fetch and Date.now.
+ * reach GitHub, the clock, the rate limiters and the policy. Tests swap
+ * them; in production they default to the global fetch, Date.now, the
+ * Worker's rate limit bindings and the built-in policy.
  */
 export interface BrokerDeps {
 	fetch?: typeof fetch;
 	/** Current time in milliseconds. */
 	now?: () => number;
+	/** Rate limiters by name; a missing one uses the Worker's binding. */
+	rateLimits?: Partial<Record<LimitName, RateLimiter>>;
+	/** Which roles are allowed where. Defaults to the built-in policy. */
+	policy?: Policy;
 }
 
 export interface Clock {

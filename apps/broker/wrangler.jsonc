@@ -6,6 +6,10 @@
 	"observability": {
 		"enabled": true
 	},
+	// Set with `wrangler secret put`; for `wrangler dev`, put them in .dev.vars.
+	"secrets": {
+		"required": ["GH_WEBHOOK_SECRET"]
+	},
 	"d1_databases": [
 		{
 			"binding": "DB",

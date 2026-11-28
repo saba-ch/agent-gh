@@ -10,7 +10,11 @@ export default defineConfig({
 				wrangler: { configPath: "./wrangler.jsonc" },
 				miniflare: {
 					// Test-only binding so test/apply-migrations.ts can apply them.
-					bindings: { TEST_MIGRATIONS: migrations },
+					bindings: {
+						TEST_MIGRATIONS: migrations,
+						// Test-only value; the real one is a Worker secret.
+						GH_WEBHOOK_SECRET: "test-webhook-secret",
+					},
 				},
 			};
 		}),

@@ -16,6 +16,10 @@ export interface FakeInstallation {
 	repos: { id: number; fullName: string }[];
 	/** What the installation was granted; tokens can't exceed it. */
 	permissions: Permissions;
+	/** Defaults to an Organization named after the first repo's owner. */
+	account?: { login: string; type: string };
+	/** A suspended installation can't mint tokens (GitHub answers 403). */
+	suspended?: boolean;
 }
 
 export interface RecordedRequest {
@@ -40,6 +44,8 @@ export class FakeGitHub {
 	readonly #options: FakeGitHubOptions;
 	#override: Override | undefined;
 	#minted = 0;
+	/** Tokens minted and not revoked. */
+	readonly liveTokens = new Set<string>();
 
 	constructor(options: FakeGitHubOptions) {
 		this.#options = options;
@@ -65,15 +71,46 @@ export class FakeGitHub {
 	};
 
 	async #handle(req: RecordedRequest): Promise<Response> {
-		const mint = req.url.pathname.match(
-			/^(?:\/api\/v3)?\/app\/installations\/(\d+)\/access_tokens$/,
-		);
+		const path = req.url.pathname.replace(/^\/api\/v3(?=\/)/, "");
+		const mint = path.match(/^\/app\/installations\/(\d+)\/access_tokens$/);
 		if (req.method === "POST" && mint) {
 			const denied = await this.#checkAppJwt(req);
 			if (denied) return denied;
 			return this.#mint(Number(mint[1]), req);
 		}
+		const repoInstallation = path.match(/^\/repos\/([^/]+)\/([^/]+)\/installation$/);
+		if (req.method === "GET" && repoInstallation) {
+			const denied = await this.#checkAppJwt(req);
+			if (denied) return denied;
+			const fullName = `${decodeURIComponent(repoInstallation[1] ?? "")}/${decodeURIComponent(repoInstallation[2] ?? "")}`;
+			return this.#repoInstallation(fullName);
+		}
+		if (req.method === "DELETE" && path === "/installation/token") {
+			const auth = req.headers.get("authorization") ?? "";
+			const token = auth.startsWith("Bearer ") ? auth.slice("Bearer ".length) : "";
+			if (!this.liveTokens.delete(token)) return json(401, { message: "Bad credentials" });
+			return new Response(null, { status: 204 });
+		}
 		return json(404, { message: "Not Found" });
+	}
+
+	#repoInstallation(fullName: string): Response {
+		const wanted = fullName.toLowerCase();
+		const installation = this.#options.installations.find((i) =>
+			i.repos.some((r) => r.fullName.toLowerCase() === wanted),
+		);
+		if (!installation) return json(404, { message: "Not Found" });
+		const account = accountOf(installation);
+		return json(200, {
+			id: installation.id,
+			client_id: this.#options.clientId,
+			account: { login: account.login, id: 1000 + installation.id, type: account.type },
+			repository_selection: "selected",
+			access_tokens_url: `https://api.github.com/app/installations/${installation.id}/access_tokens`,
+			app_slug: "agent-gh",
+			suspended_by: null,
+			suspended_at: installation.suspended ? "2026-11-28T12:00:00Z" : null,
+		});
 	}
 
 	async #checkAppJwt(req: RecordedRequest): Promise<Response | undefined> {
@@ -100,13 +137,34 @@ export class FakeGitHub {
 	#mint(installationId: number, req: RecordedRequest): Response {
 		const installation = this.#options.installations.find((i) => i.id === installationId);
 		if (!installation) return json(404, { message: "Not Found" });
+		if (installation.suspended) {
+			return json(403, { message: "This installation has been suspended" });
+		}
 
 		const body = (req.body ?? {}) as {
 			repository_ids?: unknown;
+			repositories?: unknown;
 			permissions?: Record<string, string>;
 		};
 		let repos = installation.repos;
 		let selection = "all";
+		if (body.repositories !== undefined) {
+			// Repo names without the owner, as GitHub takes them.
+			const names = body.repositories;
+			if (!Array.isArray(names) || names.some((n) => typeof n !== "string")) {
+				return json(422, { message: "Invalid request." });
+			}
+			const wanted = installation.repos.filter((r) =>
+				names.some((n) => r.fullName.split("/")[1]?.toLowerCase() === String(n).toLowerCase()),
+			);
+			if (wanted.length !== names.length) {
+				return json(422, {
+					message: "There is at least one repository that does not exist or is not accessible.",
+				});
+			}
+			repos = wanted;
+			selection = "selected";
+		}
 		if (body.repository_ids !== undefined) {
 			const ids = body.repository_ids;
 			if (!Array.isArray(ids) || ids.some((id) => typeof id !== "number")) {
@@ -130,8 +188,10 @@ export class FakeGitHub {
 		}
 
 		this.#minted += 1;
+		const token = `ghs_fake${String(this.#minted).padStart(32, "0")}`;
+		this.liveTokens.add(token);
 		return json(201, {
-			token: `ghs_fake${String(this.#minted).padStart(32, "0")}`,
+			token,
 			expires_at: new Date(this.#now() + 3600_000).toISOString().replace(/\.\d{3}Z$/, "Z"),
 			permissions,
 			repository_selection: selection,
@@ -142,6 +202,15 @@ export class FakeGitHub {
 	#now(): number {
 		return this.#options.now?.() ?? Date.now();
 	}
+}
+
+function accountOf(installation: FakeInstallation): { login: string; type: string } {
+	return (
+		installation.account ?? {
+			login: installation.repos[0]?.fullName.split("/")[0] ?? "acme",
+			type: "Organization",
+		}
+	);
 }
 
 export function json(status: number, body: unknown, headers: Record<string, string> = {}) {

@@ -1,10 +1,11 @@
 import { Hono } from "hono";
+import { handleGitHubWebhook } from "./webhooks/route.ts";
 
 export type AppEnv = { Bindings: Env };
 
 /**
- * Builds the broker's Hono app. Routes for device login, token exchange and
- * webhooks land here in later milestones.
+ * Builds the broker's Hono app. Routes for device login and token exchange
+ * land here in later milestones.
  */
 export function createApp() {
 	const app = new Hono<AppEnv>();
@@ -19,6 +20,8 @@ export function createApp() {
 			return c.json({ ok: false, db: false }, 503);
 		}
 	});
+
+	app.post("/webhooks/github", handleGitHubWebhook);
 
 	app.notFound((c) => c.json({ error: "not_found" }, 404));
 

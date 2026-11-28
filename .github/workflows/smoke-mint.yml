@@ -1,0 +1,53 @@
+name: Smoke mint (real GitHub)
+
+# Mints, uses and revokes a token per role against the real test App and its
+# sandbox repo. Manual only: never on push or pull_request, so no fork or PR
+# can reach the App key. Run it from the Actions tab or with
+#   POST /repos/{owner}/{repo}/actions/workflows/smoke-mint.yml/dispatches
+#
+# Repo settings it reads:
+#   secrets.AGH_PRIVATE_KEY  the App's private key (.pem, as GitHub gave it)
+#   vars.AGH_CLIENT_ID       the App's client ID (the App JWT's iss)
+#   vars.AGH_TEST_REPO       owner/name the App is installed on
+#                            (default: saba-ch/agent-gh-sandbox)
+on:
+  workflow_dispatch:
+    inputs:
+      roles:
+        description: Roles to mint, comma separated
+        required: false
+        default: read,contributor,maintainer
+
+permissions:
+  contents: read
+
+concurrency:
+  group: smoke-mint
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Mint, use and revoke a token per role
+        working-directory: apps/broker
+        env:
+          AGENT_GH_SMOKE_KEY: ${{ secrets.AGH_PRIVATE_KEY }}
+          AGENT_GH_SMOKE_CLIENT_ID: ${{ vars.AGH_CLIENT_ID }}
+          AGENT_GH_SMOKE_REPO: ${{ vars.AGH_TEST_REPO || 'saba-ch/agent-gh-sandbox' }}
+          AGENT_GH_SMOKE_ROLES: ${{ inputs.roles }}
+        run: pnpm smoke:mint

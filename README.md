@@ -14,14 +14,15 @@ GitHub App key, keeps a revocable session per approved agent, and exchanges it
 for short-lived installation tokens scoped to one repo and one role. Self-host it
 with your own GitHub App, or use a hosted instance running this same code.
 
-> **Status:** early development. Milestones 1 to 5 are in place: the Worker,
+> **Status:** early development. Milestones 1 to 6 are in place: the Worker,
 > the D1 schema and the test setup; the token minting core (roles, App key
 > loading, App JWTs and per-repo installation tokens); the GitHub webhook that
 > keeps the installation registry current and revokes sessions when access is
 > removed; device login with the approval page, which ends in a broker
-> session; and the token exchange (`POST /token`), logout, the audit log and
-> rate limits. The CLI with its git and gh integration is not built yet, so
-> the commands above don't work yet.
+> session; the token exchange (`POST /token`), logout, the audit log and rate
+> limits; and the CLI with its git credential helper and gh shim. Nothing is
+> deployed yet and there is no hosted broker, so for now the commands above
+> work against a broker you run yourself (see [The CLI](#the-cli)).
 
 ## Repo layout
 
@@ -38,7 +39,8 @@ apps/broker/            Cloudflare Worker (Hono) + D1
   migrations/           D1 schema migrations
   test/                 vitest tests running in workerd with a local D1
   wrangler.jsonc        Worker and D1 config
-packages/cli/           the agent-gh CLI (Node 22, no runtime deps)
+packages/cli/           the agent-gh CLI (Node 22, no runtime deps): login, status,
+                        logout, token, the git credential helper and the gh shim
 packages/shared/        types shared by broker and CLI (roles and permissions)
 ```
 
@@ -92,6 +94,164 @@ user code to `web_sessions`.
 Secrets that let someone act are stored only as SHA-256 hashes, and GitHub
 tokens are never stored. Add schema changes as new numbered files; never edit an
 applied migration.
+
+## The CLI
+
+`packages/cli` is the `agent-gh` command: TypeScript on Node 22, no runtime
+dependencies (it imports only types from `packages/shared`). It isn't on npm
+yet; build it from the repo:
+
+```sh
+pnpm install && pnpm build
+alias agent-gh="node $PWD/packages/cli/dist/bin.js"
+```
+
+| Command                                                                 | Does                                                                               |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `agent-gh login --repo O/R --role ROLE [--broker URL] [--machine NAME]` | device login, then sets up git and gh for the repo                                 |
+| `agent-gh status [--json]`                                              | sessions, roles, expiry, cached token, whether git and gh are set up (offline)     |
+| `agent-gh logout [--repo O/R]`                                          | revokes live tokens, ends the session(s), removes the git config and shim it wrote |
+| `agent-gh token --repo O/R`                                             | prints a token for the repo, for scripts                                           |
+| `agent-gh git-credential get\|store\|erase`                             | run by git                                                                         |
+| `agent-gh token --for GH_ARGS…`, `agent-gh which-gh`                    | run by the gh shim                                                                 |
+
+Exit codes: 0 done, 1 failed (the message says why), 2 bad arguments.
+
+### Broker and config
+
+The broker comes from `--broker`, then `AGENT_GH_BROKER`, then
+`~/.config/agent-gh/config.toml` (or `$XDG_CONFIG_HOME/agent-gh`). There is
+no hosted default until the first deploy.
+
+```toml
+broker = "https://agent-gh.example.com"
+# Where the CLI revokes its own tokens on logout. Change for GitHub
+# Enterprise Server, or point at a local fake GitHub.
+github_api = "https://api.github.com"
+```
+
+Only `broker` and `github_api` are read, as quoted strings; anything else is
+an error with its line number. Both must be `https`, except plain `http` to
+`localhost`, `127.0.0.1` or `[::1]` for local development, and neither may
+carry a user, password, query or fragment.
+
+### Login
+
+`login` asks the broker for a device code, prints the link and the code for a
+person with access to the repo, and polls at the broker's interval (slower on
+`slow_down`, through dropped connections) until it is approved, denied or the
+code expires. It sends the machine's hostname, made printable and cut to 100
+characters, as the machine name the approver sees. Every string from the
+broker is stripped of control characters before it is printed.
+
+Once approved, it writes the git config, installs the gh shim and saves the
+session. If either write fails, it undoes the other and ends the session. A
+login for a repo that already has a session revokes the old session's tokens
+and ends it.
+
+### git
+
+Login writes, in the global git config:
+
+```sh
+credential.https://github.com/acme/docs.useHttpPath true
+credential.https://github.com/acme/docs.helper ""        # reset inherited helpers
+credential.https://github.com/acme/docs.helper "!'/path/to/node' '/path/to/bin.js' git-credential"
+# and the same three for https://github.com/acme/docs.git
+```
+
+- Both spellings are needed: git matches `credential.https://github.com/acme/docs`
+  against the path `acme/docs` but not `acme/docs.git`.
+- `useHttpPath` is set only on these two URLs, so other github.com credentials
+  behave as before.
+- The empty value resets helpers inherited from broader config, so only
+  agent-gh answers for the repo, and a credential store you have set up never
+  receives (or stores) its tokens.
+- The helper is the absolute path of node and of the CLI, so it works whatever
+  PATH git runs with. Upgrading or moving node means logging in again.
+
+The helper answers `get` only for `https` to `github.com` with a path naming a
+repo that has a session, with `username=x-access-token`, the token and
+`password_expiry_utc`. Anything else gets no answer, so git moves on. When
+the session can't give a token, it prints why on stderr and answers `quit=1`,
+so git stops instead of prompting. `erase` (git saying GitHub refused the
+token) marks the cached token refused, so the next `get` mints a fresh one.
+`store` is ignored.
+
+Logout removes exactly what login recorded writing: its own helper value (by
+exact match), the empty value before it, and `useHttpPath` only if login set
+it. A section left empty is removed. So `git config --global --list` reads the
+same after logout as before login, including your own settings on the same
+URLs.
+
+### gh
+
+gh has no credential hook but reads `GH_TOKEN`. Login writes a shim to
+`~/.agent-gh/bin/gh`; put that directory first on PATH (login and status
+print the line):
+
+```sh
+export PATH="$HOME/.agent-gh/bin:$PATH"
+```
+
+The shim runs `agent-gh which-gh` to find the real gh (the first `gh` on PATH
+that isn't the shim, a link to it or a copy of it, and never one in the
+current directory), then `agent-gh token --for "$@"`, then execs the real gh
+with `GH_TOKEN` set. The repo comes from `-R`/`--repo` (any spelling, also
+`HOST/OWNER/REPO` and URLs), then `GH_REPO`, then the `origin` remote of the
+current directory. With no repo to go on and exactly one session (`gh
+--version`, `gh api …` outside a clone), it uses that session. A repo without
+a session fails with a message and never reaches gh. Login won't replace a
+`gh` at that path that agent-gh didn't write. macOS and Linux only for now.
+
+### Tokens and the sessions file
+
+Sessions and tokens live in `~/.config/agent-gh/sessions.json`, written
+atomically with mode 0600 in a 0700 directory. The CLI refuses to read it if
+other users can read it or it belongs to someone else, since its tokens may
+have leaked. An OS keychain comes later: Node has no maintained built-in
+keychain access.
+
+Each token is reused until 10 minutes before it expires, so git and gh calls
+within the hour cost one `POST /token`. A refreshed token's predecessor stays
+on file until it expires, and logout revokes every live one. A token whose
+repo or role differs from the session's is refused. A token minted while a
+logout ran is revoked rather than handed out.
+
+| Broker says                                                                                     | CLI says                                                 |
+| ----------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| `invalid_token`, `session_expired`, `session_revoked`, `repo_not_installed`, `role_not_allowed` | why, then the `agent-gh login …` to run                  |
+| `installation_suspended`, `github_error`, 5xx, no answer                                        | why; try again later                                     |
+| 429                                                                                             | waits out `Retry-After` (up to 60 s) once, then gives up |
+
+The CLI doesn't call the broker for a session that has passed its end time.
+
+### Logout
+
+For each session: revoke every live token at GitHub (`DELETE
+/installation/token`) first, since a token outlives its session by up to an
+hour; then `DELETE /session`; then remove the git config; then forget the
+session. The shim goes with the last session. When the broker or GitHub can't
+be reached, logout still cleans up locally, says what it couldn't do and when
+that session or token ends on its own, and exits 1.
+
+### Tests and trying it locally
+
+`pnpm --filter agent-gh test` runs unit tests and end-to-end tests that use
+real git (with a throwaway `HOME`), real `git credential fill` and the shim
+with a stand-in gh, against a fake broker over HTTP. To run the CLI against
+the real broker, start the fake GitHub and `wrangler dev` as in
+[Trying device login locally](#trying-device-login-locally), then:
+
+```sh
+export HOME=$(mktemp -d)        # keep your own git config out of it
+mkdir -p ~/.config/agent-gh
+printf 'broker = "http://localhost:8787"\ngithub_api = "http://localhost:8788"\n' > ~/.config/agent-gh/config.toml
+agent-gh login --repo acme/docs --role contributor   # approve in a browser
+printf 'protocol=https\nhost=github.com\npath=acme/docs.git\n\n' | git credential fill
+PATH="$HOME/.agent-gh/bin:$PATH" gh repo view -R acme/docs   # gh gets GH_TOKEN
+agent-gh logout
+```
 
 ## Roles
 
@@ -402,6 +562,13 @@ nobody can fill the log by hammering an endpoint.
 - On a public repo, anyone with read access (everyone) can approve a `read`
   login, which then holds a token for that repo with the role's read
   permissions.
+- git matches credential URLs case-sensitively, so a clone whose remote URL
+  spells the repo with other capitals than GitHub does (`ACME/Docs`) doesn't
+  reach the agent-gh helper. Clone with the name as GitHub spells it.
+- A credential helper you add for the same github.com URLs after logging in,
+  in a part of the config file git reads later, is asked after agent-gh's and
+  is offered the token to store. Log in again after changing credential config.
+- The CLI serves github.com only; GitHub Enterprise Server comes later.
 
 ## License
 

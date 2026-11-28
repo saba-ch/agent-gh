@@ -83,7 +83,7 @@ function concat(parts: Uint8Array[]): Uint8Array {
 	return out;
 }
 
-export function fromBase64Url(value: string): Uint8Array {
+export function fromBase64Url(value: string): Uint8Array<ArrayBuffer> {
 	const b64 = value.replace(/-/g, "+").replace(/_/g, "/");
 	const padded = b64 + "=".repeat((4 - (b64.length % 4)) % 4);
 	const bin = atob(padded);

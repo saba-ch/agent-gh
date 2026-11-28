@@ -51,6 +51,11 @@ function sh(
 		});
 		child.on("error", reject);
 		child.on("close", (status) => resolve({ status, stdout, stderr }));
+		// A child that doesn't read its input (git config --list) can exit
+		// before the write lands; that EPIPE says nothing about the test.
+		child.stdin.on("error", (err: NodeJS.ErrnoException) => {
+			if (err.code !== "EPIPE") reject(err);
+		});
 		child.stdin.end(opts.input ?? "");
 	});
 }

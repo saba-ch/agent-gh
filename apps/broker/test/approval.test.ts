@@ -1,6 +1,7 @@
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import { removeRepos } from "../src/registry.ts";
+import { completeSignIn, loadWebSession, startSignIn } from "../src/web/session.ts";
 import { allRows, resetDb } from "./db.ts";
 import {
 	ACME,
@@ -465,5 +466,22 @@ describe("approval page safeguards", () => {
 		const page = await (await browser.get("/device?user_code=%3Cb%3E")).text();
 		expect(page).toContain('href="/device/login"');
 		expect(page).not.toContain("<b>");
+	});
+	it("signs in a sign-in session only once, even when two callbacks race", async () => {
+		const now = h.nowS();
+		const started = await startSignIn(env.DB, null, now);
+		const session = await loadWebSession(env.DB, started.cookieValue, now);
+		expect(session).not.toBeNull();
+		if (!session) return;
+		const user = { id: 1, login: "octocat" };
+		const [first, second] = await Promise.all([
+			completeSignIn(env.DB, session, user, now),
+			completeSignIn(env.DB, session, user, now),
+		]);
+		expect([first, second].filter((r) => r !== null)).toHaveLength(1);
+		expect(await completeSignIn(env.DB, session, user, now)).toBeNull();
+		expect(await allRows("SELECT github_login FROM web_sessions")).toEqual([
+			{ github_login: "octocat" },
+		]);
 	});
 });

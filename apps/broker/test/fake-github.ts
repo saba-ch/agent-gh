@@ -31,6 +31,8 @@ export interface RecordedRequest {
 
 export interface FakeGitHubOptions {
 	clientId: string;
+	/** The App's client secret, for the OAuth endpoints. */
+	clientSecret?: string;
 	publicKey: CryptoKey;
 	installations: FakeInstallation[];
 	/** Fake clock in milliseconds, for JWT checks and token expiry. */

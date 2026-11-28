@@ -59,7 +59,7 @@ const key = await importAppKey(appKeyPem());
 const clientId = required("AGENT_GH_SMOKE_CLIENT_ID");
 const apiUrl = (process.env.AGENT_GH_SMOKE_API_URL ?? GITHUB_API_URL).replace(/\/+$/, "");
 const roles: RoleName[] = [];
-for (const raw of (process.env.AGENT_GH_SMOKE_ROLES ?? ROLE_NAMES.join(",")).split(",")) {
+for (const raw of (process.env.AGENT_GH_SMOKE_ROLES || ROLE_NAMES.join(",")).split(",")) {
 	const role = raw.trim();
 	if (!isRoleName(role)) {
 		console.error(`smoke:mint: unknown role ${JSON.stringify(role)}`);

@@ -135,7 +135,8 @@ pnpm smoke:mint
 ```
 
 The same test runs on GitHub Actions with the manual-only
-`.github/workflows/smoke-mint.yml`, so the key never leaves GitHub. It reads
+`.github/workflows/smoke-mint.yml`, so the key never leaves GitHub. Start it
+from the Actions tab or with a `repository_dispatch` of type `smoke-mint`. It reads
 the secret `AGH_PRIVATE_KEY` and the variables `AGH_CLIENT_ID` and
 `AGH_TEST_REPO`. The App must have every permission the maintainer role mints
 with (see `packages/shared/src/roles.ts`), or GitHub refuses each mint with 422.

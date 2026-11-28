@@ -1,9 +1,11 @@
 name: Smoke mint (real GitHub)
 
 # Mints, uses and revokes a token per role against the real test App and its
-# sandbox repo. Manual only: never on push or pull_request, so no fork or PR
-# can reach the App key. Run it from the Actions tab or with
-#   POST /repos/{owner}/{repo}/actions/workflows/smoke-mint.yml/dispatches
+# sandbox repo. Never on push or pull_request, so no fork or PR can reach the
+# App key. Start it from the Actions tab, or with a repository_dispatch event
+# (needs write access to this repo, and always runs main's code):
+#   POST /repos/{owner}/{repo}/dispatches
+#   {"event_type": "smoke-mint", "client_payload": {"roles": "read"}}
 #
 # Repo settings it reads:
 #   secrets.AGH_PRIVATE_KEY  the App's private key (.pem, as GitHub gave it)
@@ -17,6 +19,8 @@ on:
         description: Roles to mint, comma separated
         required: false
         default: read,contributor,maintainer
+  repository_dispatch:
+    types: [smoke-mint]
 
 permissions:
   contents: read
@@ -49,5 +53,5 @@ jobs:
           AGENT_GH_SMOKE_KEY: ${{ secrets.AGH_PRIVATE_KEY }}
           AGENT_GH_SMOKE_CLIENT_ID: ${{ vars.AGH_CLIENT_ID }}
           AGENT_GH_SMOKE_REPO: ${{ vars.AGH_TEST_REPO || 'saba-ch/agent-gh-sandbox' }}
-          AGENT_GH_SMOKE_ROLES: ${{ inputs.roles }}
+          AGENT_GH_SMOKE_ROLES: ${{ inputs.roles || github.event.client_payload.roles }}
         run: pnpm smoke:mint

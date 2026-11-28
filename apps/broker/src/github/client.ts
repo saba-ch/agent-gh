@@ -54,6 +54,12 @@ export interface RepoInstallation {
 	suspended: boolean;
 }
 
+/**
+ * A user's access to a repo, from GitHub's legacy `permission` field: admin,
+ * write (which includes maintain), read (which includes triage) or none.
+ */
+export type RepoPermission = "admin" | "write" | "read" | "none";
+
 export interface InstalledRepo {
 	id: number;
 	/** owner/name as GitHub reports it now. */
@@ -226,6 +232,78 @@ export class GitHubClient {
 		}
 	}
 
+	/**
+	 * Reads a GitHub user's permission on one repo with
+	 * `GET /repos/{owner}/{repo}/collaborators/{username}/permission`, asked
+	 * as the App with a `metadata: read` token for that one repo. The token is
+	 * revoked straight away and never leaves this method.
+	 *
+	 * Asking from the App's side means the answer doesn't depend on what the
+	 * user's own sign-in token can see. A user GitHub doesn't know (404) has no
+	 * access.
+	 */
+	async getCollaboratorPermission(
+		installationId: number,
+		repoId: number,
+		repoFullName: string,
+		login: string,
+	): Promise<RepoPermission> {
+		assertGitHubId(installationId, "installationId", "getCollaboratorPermission");
+		assertGitHubId(repoId, "repoId", "getCollaboratorPermission");
+		const [owner, name] = splitFullName(repoFullName, "getCollaboratorPermission");
+		if (!GITHUB_LOGIN.test(login)) {
+			throw new TypeError(
+				`getCollaboratorPermission: ${JSON.stringify(login)} is not a GitHub login`,
+			);
+		}
+		const action = `read ${login}'s permission on ${owner}/${name}`;
+
+		const mintRes = await this.#request(
+			"POST",
+			`/app/installations/${installationId}/access_tokens`,
+			{ body: { repository_ids: [repoId], permissions: LOOKUP_PERMISSIONS } },
+			action,
+		);
+		if (mintRes.status !== 201) throw await errorFromResponse(mintRes, action);
+		const minted = parseMintResponse(await readJson(mintRes, action), mintRes, action);
+		try {
+			if (
+				minted.repositorySelection !== "selected" ||
+				minted.repositoryIds.length !== 1 ||
+				minted.repositoryIds[0] !== repoId ||
+				!permissionsCover(LOOKUP_PERMISSIONS, minted.permissions)
+			) {
+				throw new GitHubScopeError(
+					`GitHub minted a wider token than asked for while trying to ${action}`,
+					{ status: mintRes.status, requestId: requestIdOf(mintRes) },
+				);
+			}
+			const res = await this.#request(
+				"GET",
+				`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/collaborators/${encodeURIComponent(login)}/permission`,
+				{ token: minted.token },
+				action,
+			);
+			if (res.status === 404) return "none";
+			if (res.status !== 200) throw await errorFromResponse(res, action);
+			const body = await readJson(res, action);
+			const permission =
+				body && typeof body === "object"
+					? (body as { permission?: unknown }).permission
+					: undefined;
+			const mapped = typeof permission === "string" ? LEGACY_PERMISSION.get(permission) : undefined;
+			if (!mapped) {
+				throw new GitHubApiError(
+					`GitHub's permission response has no known permission while trying to ${action}`,
+					{ status: res.status, requestId: requestIdOf(res) },
+				);
+			}
+			return mapped;
+		} finally {
+			await this.#revokeToken(minted.token);
+		}
+	}
+
 	/** Revokes an installation token. Never throws: the token expires anyway. */
 	async #revokeToken(token: string): Promise<void> {
 		try {
@@ -289,6 +367,21 @@ function assertGitHubId(value: number, name: string, method = "mintInstallationT
 }
 
 const OWNER = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+/** A GitHub user login: letters, digits and single hyphens, up to 39 characters. */
+export const GITHUB_LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$/;
+
+/**
+ * GitHub's legacy `permission` values. maintain and triage only show up in
+ * `role_name` today; they are mapped here too in case GitHub ever sends them.
+ */
+const LEGACY_PERMISSION: ReadonlyMap<string, RepoPermission> = new Map([
+	["admin", "admin"],
+	["maintain", "write"],
+	["write", "write"],
+	["triage", "read"],
+	["read", "read"],
+	["none", "none"],
+]);
 const REPO_NAME = /^[A-Za-z0-9._-]{1,100}$/;
 
 /** True for a plausible GitHub owner/name pair; rules out path tricks like "..". */

@@ -1,5 +1,6 @@
 import { importAppKey } from "./github/app-key.ts";
 import { GitHubClient } from "./github/client.ts";
+import { GitHubOAuth } from "./github/oauth.ts";
 
 /**
  * What the broker takes from outside the Worker's env: the fetch used to
@@ -71,5 +72,16 @@ export async function appClientFromEnv(env: Env, deps: BrokerDeps): Promise<GitH
 		apiUrl: githubApiUrl(env),
 		...(deps.fetch ? { fetch: deps.fetch } : {}),
 		...(deps.now ? { now: deps.now } : {}),
+	});
+}
+
+/** The App's OAuth client, for the approver's GitHub sign-in. */
+export function oauthFromEnv(env: Env, deps: BrokerDeps): GitHubOAuth {
+	return new GitHubOAuth({
+		clientId: requireSecret(env, "GH_APP_CLIENT_ID"),
+		clientSecret: requireSecret(env, "GH_APP_CLIENT_SECRET"),
+		webUrl: githubWebUrl(env),
+		apiUrl: githubApiUrl(env),
+		...(deps.fetch ? { fetch: deps.fetch } : {}),
 	});
 }

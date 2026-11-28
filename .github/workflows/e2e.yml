@@ -1,0 +1,54 @@
+name: End-to-end (real GitHub)
+
+# Runs scripts/smoke-e2e.sh against the deployed broker: login, git push,
+# gh pr create, a refused workflow-file push, then logout and a revoked
+# session. A person approves the login: open the link the "Login" step prints
+# and check the code. Manual only, and it uses no repo secrets: every GitHub
+# token comes from the broker.
+#
+# Repo settings it reads:
+#   vars.AGH_BROKER_URL  the deployed broker (the Deploy broker run prints it)
+#   vars.AGH_TEST_REPO   owner/name the App is installed on
+#                        (default: saba-ch/agent-gh-sandbox)
+on:
+  workflow_dispatch:
+    inputs:
+      broker:
+        description: Broker URL (default vars.AGH_BROKER_URL)
+        required: false
+      repo:
+        description: Scratch repo, owner/name (default vars.AGH_TEST_REPO)
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e
+  cancel-in-progress: false
+
+jobs:
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm --filter agent-gh build
+
+      - name: Login, push, PR, refused workflow push, logout
+        env:
+          AGENT_GH_BROKER: ${{ inputs.broker || vars.AGH_BROKER_URL }}
+          AGENT_GH_E2E_REPO: ${{ inputs.repo || vars.AGH_TEST_REPO || 'saba-ch/agent-gh-sandbox' }}
+        run: pnpm smoke:e2e

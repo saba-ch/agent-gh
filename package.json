@@ -12,7 +12,8 @@
 		"typecheck": "pnpm -r typecheck",
 		"test": "pnpm -r test",
 		"build": "pnpm -r --if-present build",
-		"dev": "pnpm --filter broker dev"
+		"dev": "pnpm --filter broker dev",
+		"smoke:e2e": "bash scripts/smoke-e2e.sh"
 	},
 	"devDependencies": {
 		"@biomejs/biome": "2.6.9",

@@ -1,0 +1,24 @@
+{
+	"name": "agent-gh",
+	"url": "https://github.com/saba-ch/agent-gh",
+	"description": "Scoped, short-lived repo access for agents, after a human approves it.",
+	"public": false,
+	"hook_attributes": {
+		"url": "https://BROKER_HOST/webhooks/github",
+		"active": true
+	},
+	"redirect_url": "https://BROKER_HOST/healthz",
+	"callback_urls": ["https://BROKER_HOST/device/callback"],
+	"request_oauth_on_install": false,
+	"setup_on_update": false,
+	"default_permissions": {
+		"metadata": "read",
+		"contents": "write",
+		"pull_requests": "write",
+		"issues": "write",
+		"actions": "write",
+		"checks": "read",
+		"workflows": "write"
+	},
+	"default_events": []
+}

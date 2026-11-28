@@ -553,6 +553,12 @@ token.
 Refusals that name no session (an unknown token) and 429s write nothing, so
 nobody can fill the log by hammering an endpoint.
 
+## Deploying
+
+[docs/self-host.md](docs/self-host.md) sets up Cloudflare, the GitHub App and
+the **Deploy broker** workflow. [docs/security.md](docs/security.md) covers
+what the broker holds, who can approve, and how to turn access off.
+
 ## Known gaps
 
 - `POST /device/code` answers 404 for a repo the App isn't on and 200 for one

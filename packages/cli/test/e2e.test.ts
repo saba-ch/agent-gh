@@ -77,7 +77,11 @@ describe("end to end", () => {
 		]);
 		const before = await globalList();
 
-		const ctx = testContext(t.env, { fetch: globalThis.fetch, sleep: async () => {} });
+		const ctx = testContext(t.env, {
+			fetch: globalThis.fetch,
+			sleep: async () => {},
+			now: Date.now,
+		});
 		expect(
 			await run(["login", "--repo", "acme/docs", "--role", "contributor"], ctx),
 			ctx.out.stderr,
@@ -137,7 +141,11 @@ describe("end to end", () => {
 	});
 
 	it("stops git with a clear message when the session is gone, instead of prompting", async () => {
-		const ctx = testContext(t.env, { fetch: globalThis.fetch, sleep: async () => {} });
+		const ctx = testContext(t.env, {
+			fetch: globalThis.fetch,
+			sleep: async () => {},
+			now: Date.now,
+		});
 		expect(await run(["login", "--repo", "acme/docs", "--role", "contributor"], ctx)).toBe(0);
 		broker.sessionEnded = true;
 		const r = await fill("acme/docs.git");
@@ -149,7 +157,11 @@ describe("end to end", () => {
 	});
 
 	it("drops a token git says was refused, and mints a fresh one", async () => {
-		const ctx = testContext(t.env, { fetch: globalThis.fetch, sleep: async () => {} });
+		const ctx = testContext(t.env, {
+			fetch: globalThis.fetch,
+			sleep: async () => {},
+			now: Date.now,
+		});
 		expect(await run(["login", "--repo", "acme/docs", "--role", "contributor"], ctx)).toBe(0);
 		expect((await fill("acme/docs.git")).stdout).toContain("password=ghs_fake1");
 		const reject = await sh(["git", "credential", "reject"], {

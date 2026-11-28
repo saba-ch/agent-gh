@@ -1,0 +1,2 @@
+# Copy to .dev.vars for `wrangler dev`. Never commit real values.
+GH_WEBHOOK_SECRET=dev-only-webhook-secret
